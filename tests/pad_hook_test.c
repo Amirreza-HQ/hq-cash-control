@@ -1,0 +1,127 @@
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+
+#include "cash_ctrl.h"
+#include "cave_find.h"
+#include "pad_hook_cave.h"
+
+struct fake_pad_state {
+    int32_t  rc;
+    uint32_t buttons;
+    uint8_t  lx;
+    uint8_t  ly;
+    uint8_t  rx;
+    uint8_t  ry;
+    uint8_t  l2;
+    uint8_t  r2;
+    int32_t  last_handle;
+    int      null_data;
+};
+
+static struct fake_pad_state g_pad;
+
+static int32_t fake_orig_pad(int32_t handle, uint8_t *data) {
+    g_pad.last_handle = handle;
+    if (g_pad.rc != 0) return g_pad.rc;
+    if (!data || g_pad.null_data) return 0;
+    memset(data, 0, 64);
+    memcpy(data, &g_pad.buttons, 4);
+    data[4] = g_pad.lx;
+    data[5] = g_pad.ly;
+    data[6] = g_pad.rx;
+    data[7] = g_pad.ry;
+    data[8] = g_pad.l2;
+    data[9] = g_pad.r2;
+    return 0;
+}
+
+typedef int32_t (*pad_hook_fn)(int32_t handle, uint8_t *data);
+
+int main(void) {
+    unsigned char *page = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(page != MAP_FAILED);
+
+    unsigned char *cave_mem = page;
+    struct cash_ctrl *ctrl = (struct cash_ctrl *)(page + 1024);
+    memset(ctrl, 0, sizeof *ctrl);
+    ctrl->magic          = CASH_MAGIC;
+    ctrl->active         = 0;
+    ctrl->orig_pad       = (uint64_t)(uintptr_t)&fake_orig_pad;
+    ctrl->mask_buttons   = BTN_MASK_DEFAULT;
+    ctrl->mask_lstick    = 1;
+    ctrl->primary_handle = -1;
+    ctrl->pulse_reads    = 1;
+
+    assert(cash_patch_cave(cave_mem, PAD_HOOK_CAVE, PAD_HOOK_LEN,
+                           PAD_HOOK_REL_OFF, PAD_HOOK_REL_ADDEND,
+                           (uint64_t)(uintptr_t)cave_mem,
+                           (uint64_t)(uintptr_t)ctrl) == 1);
+
+    pad_hook_fn hook = (pad_hook_fn)(uintptr_t)cave_mem;
+    uint8_t buf[64];
+
+    /* 1. active == 0: pass everything through untouched */
+    memset(&g_pad, 0, sizeof g_pad);
+    g_pad.buttons = BTN_R1 | BTN_LEFT | 0x4000u; /* R1 + Left + Cross */
+    g_pad.lx = 220;
+    g_pad.l2 = 180;
+    g_pad.r2 = 210;
+    assert(hook(0x10001, buf) == 0);
+    assert(ctrl->total_calls == 1);
+    uint32_t out_btn = 0;
+    memcpy(&out_btn, buf, 4);
+    assert(out_btn == g_pad.buttons);
+    assert(buf[4] == 220 && buf[8] == 180 && buf[9] == 210);
+
+    /* 2. active == 1: mask D-pad L/R, L1/R1, L2/R2 + left stick X; keep Cross + bit 31 */
+    ctrl->active = 1;
+    g_pad.buttons = 0x80004000u | BTN_R1 | BTN_L2 | BTN_RIGHT | BTN_UP;
+    g_pad.lx = 240;
+    g_pad.l2 = 200;
+    g_pad.r2 = 0;
+    assert(hook(0x10001, buf) == 0);
+    memcpy(&out_btn, buf, 4);
+    assert(out_btn == (0x80004000u | BTN_UP));
+    assert(buf[4] == 0x80 && buf[8] == 0 && buf[9] == 0);
+    assert(ctrl->primary_handle == 0x10001);
+    assert(ctrl->raw_buttons == (0x4000u | BTN_R1 | BTN_L2 | BTN_RIGHT | BTN_UP));
+    assert(ctrl->raw_l2 == 200 && ctrl->raw_r2 == 0);
+
+    /* 3. Secondary idle handle must NOT overwrite raw_buttons or steal pulses */
+    ctrl->inject_btn = BTN_RIGHT;
+    ctrl->pulse_req = 1;
+    g_pad.buttons = 0;
+    g_pad.lx = 128;
+    g_pad.l2 = 0;
+    assert(hook(0x20002, buf) == 0);
+    memcpy(&out_btn, buf, 4);
+    assert(out_btn == 0);
+    assert(ctrl->primary_handle == 0x10001);
+    assert(ctrl->raw_buttons == (0x4000u | BTN_R1 | BTN_L2 | BTN_RIGHT | BTN_UP));
+    assert(ctrl->pulse_ack == 0 && ctrl->total_pulses == 0);
+
+    /* 4. Primary handle receives 1-frame BTN_RIGHT pulse, then drops back to 0 */
+    g_pad.buttons = BTN_R1;
+    assert(hook(0x10001, buf) == 0);
+    memcpy(&out_btn, buf, 4);
+    assert(out_btn == BTN_RIGHT);
+    assert(ctrl->pulse_ack == 1 && ctrl->pulse_left == 0 && ctrl->total_pulses == 1);
+
+    assert(hook(0x10001, buf) == 0);
+    memcpy(&out_btn, buf, 4);
+    assert(out_btn == 0);
+    assert(ctrl->total_pulses == 1);
+
+    /* 5. Non-zero rc and NULL data pass cleanly without crashing */
+    assert(hook(0x10001, NULL) == 0);
+    g_pad.rc = -5;
+    assert(hook(0x10001, buf) == -5);
+
+    munmap(page, 4096);
+    printf("pad_hook ok (%u bytes cave)\n", PAD_HOOK_LEN);
+    return 0;
+}

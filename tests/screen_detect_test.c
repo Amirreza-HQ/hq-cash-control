@@ -1,0 +1,99 @@
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "screen_detect.h"
+
+static void wr_u32(unsigned char *b, size_t off, uint32_t v) { memcpy(b + off, &v, 4); }
+static void wr_u64(unsigned char *b, size_t off, uint64_t v) { memcpy(b + off, &v, 8); }
+
+int main(void) {
+    const uint64_t cls_atm_ctrl = BC_MOD_DEFAULT_BASE + CLS_OFF_ATM_CTRL;
+    const uint64_t cls_atm_step = BC_MOD_DEFAULT_BASE + CLS_OFF_ATM_STEP;
+    const uint64_t cls_bm_ctrl  = BC_MOD_DEFAULT_BASE + CLS_OFF_BM_CTRL;
+    const uint64_t cls_bm_step  = BC_MOD_DEFAULT_BASE + CLS_OFF_BM_STEP;
+
+    /* Exact live ATM snapshot captured on PS5 (Withdraw $436, bank max $92,713) */
+    unsigned char atm_ctrl[ATM_CTRL_READ_LEN];
+    unsigned char atm_step[ATM_STEP_READ_LEN];
+    memset(atm_ctrl, 0, sizeof atm_ctrl);
+    memset(atm_step, 0, sizeof atm_step);
+
+    const uint64_t atm_ctrl_addr = 0x00F0003A8770ULL;
+    const uint64_t atm_step_addr = 0x00F0003A7CF0ULL;
+
+    wr_u64(atm_ctrl, 0x00, cls_atm_ctrl);
+    wr_u64(atm_ctrl, 0x48, atm_step_addr);
+    wr_u32(atm_ctrl, 0x50, 1000u);
+    wr_u32(atm_ctrl, 0x58, 92713u);
+    wr_u32(atm_ctrl, 0x68, 436u);
+    wr_u32(atm_ctrl, 0x70, 92713u);
+    wr_u32(atm_ctrl, 0x80, 0x0101u);
+
+    wr_u64(atm_step, 0x00, cls_atm_step);
+    wr_u32(atm_step, 0x20, 0x00010101u);
+    wr_u32(atm_step, 0x30, 436u);
+    wr_u32(atm_step, 0x34, 100000u);
+
+    struct cash_screen scr;
+    assert(cash_parse_atm(atm_ctrl_addr, atm_ctrl, atm_step_addr, atm_step,
+                          cls_atm_ctrl, cls_atm_step, &scr) == 1);
+    assert(scr.kind == SCREEN_ATM);
+    assert(scr.amount == 436);
+    assert(scr.min_val == 0 && scr.max_val == 92713 && scr.base_unit == 1);
+    assert(scr.amt_addr1 == atm_ctrl_addr + 0x68ULL);
+    assert(scr.amt_addr2 == atm_step_addr + 0x30ULL);
+
+    /* Inactive ATM flag rejects match */
+    wr_u32(atm_ctrl, 0x80, 0x0000u);
+    assert(cash_parse_atm(atm_ctrl_addr, atm_ctrl, atm_step_addr, atm_step,
+                          cls_atm_ctrl, cls_atm_step, &scr) == 0);
+
+    /* Exact live BuckMe snapshot ($3,000 transfer, Checking=92,713, Savings=33,600, Room=66,400) */
+    unsigned char bm_ctrl[BM_CTRL_READ_LEN];
+    unsigned char bm_step[BM_STEP_READ_LEN];
+    memset(bm_ctrl, 0, sizeof bm_ctrl);
+    memset(bm_step, 0, sizeof bm_step);
+
+    const uint64_t bm_ctrl_addr = 0x00F000614130ULL;
+    const uint64_t bm_step_addr = 0x00F00062CA60ULL;
+
+    wr_u64(bm_ctrl, 0x000, cls_bm_ctrl);
+    wr_u32(bm_ctrl, 0x0E0, 1u);
+    wr_u32(bm_ctrl, 0x11C, 92713u);
+    wr_u32(bm_ctrl, 0x120, 33600u);
+    wr_u32(bm_ctrl, 0x1CC, 3000u);
+    wr_u32(bm_ctrl, 0x1E8, 1u);
+    wr_u32(bm_ctrl, 0x1FC, 0x100u);
+    wr_u32(bm_ctrl, 0x208, 100000u);
+    wr_u32(bm_ctrl, 0x20C, 66400u);
+
+    wr_u64(bm_step, 0x000, cls_bm_step);
+    wr_u32(bm_step, 0x008, 3000u);
+    wr_u32(bm_step, 0x01C, 0x0101u);
+
+    assert(cash_parse_buckme(bm_ctrl_addr, bm_ctrl, bm_step_addr, bm_step,
+                             cls_bm_ctrl, cls_bm_step, &scr) == 1);
+    assert(scr.kind == SCREEN_BUCKME);
+    assert(scr.amount == 3000);
+    assert(scr.min_val == 100 && scr.max_val == 66400 && scr.base_unit == 100);
+    assert(scr.amt_addr1 == bm_ctrl_addr + 0x1CCULL);
+    assert(scr.amt_addr2 == bm_step_addr + 0x008ULL);
+
+    /* Exiting BuckMe transfer picker with Circle zeroes +0xE0, +0x1E8, +0x1FC */
+    wr_u32(bm_ctrl, 0x0E0, 0u);
+    wr_u32(bm_ctrl, 0x1E8, 0u);
+    wr_u32(bm_ctrl, 0x1FC, 0u);
+    assert(cash_parse_buckme(bm_ctrl_addr, bm_ctrl, bm_step_addr, bm_step,
+                             cls_bm_ctrl, cls_bm_step, &scr) == 0);
+
+    /* Bytecode fallback signature scan */
+    unsigned char blob[0x100];
+    memset(blob, 0, sizeof blob);
+    wr_u64(blob, 0x40u + 0x10u, HASH1_BM_STEP);
+    wr_u64(blob, 0x40u + 0x18u, HASH2_BM_STEP);
+    assert(cash_find_class_in_blob(blob, sizeof blob, 0x080500000000ULL,
+                                   HASH1_BM_STEP, HASH2_BM_STEP) == 0x080500000040ULL);
+
+    printf("screen_detect ok\n");
+    return 0;
+}

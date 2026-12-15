@@ -1,0 +1,636 @@
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/param.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
+#include <sys/types.h>
+#include <sys/user.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "version.h"
+#include "cash_ctrl.h"
+#include "cave_find.h"
+#include "repeater.h"
+#include "screen_detect.h"
+#include "klock.h"
+#include "pad_hook_cave.h"
+
+int sceKernelSendNotificationRequest(int device, void *req, size_t size, int blocking);
+
+static FILE *g_log = NULL;
+static int   g_lock_sock = -1;
+static pid_t g_pid = -1;
+static int   g_mvfg_seen = 0;
+
+static void L(const char *fmt, ...) {
+    char msg[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    if (g_log) {
+        fprintf(g_log, "%ld %s\n", (long)time(NULL), msg);
+        fflush(g_log);
+    }
+}
+
+static uint64_t now_ms(void) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (uint64_t)tv.tv_sec * 1000ULL + (uint64_t)(tv.tv_usec / 1000);
+}
+
+static void ps5_notice(const char *head, const char *second) {
+    struct {
+        char pad[45];
+        char message[3075];
+    } req;
+    memset(&req, 0, sizeof req);
+    snprintf(req.message, sizeof req.message, second && second[0] ? "%s\n%s" : "%s%s",
+             head ? head : "", second ? second : "");
+    sceKernelSendNotificationRequest(0, &req, sizeof req, 0);
+}
+
+static void log_rotate_open(void) {
+    struct stat st;
+    if (stat(CASH_LOG, &st) == 0 && st.st_size > 0) {
+        (void)unlink(CASH_PREV_LOG);
+        (void)rename(CASH_LOG, CASH_PREV_LOG);
+    }
+    g_log = fopen(CASH_LOG, "w");
+}
+
+static int acquire_single_instance(void) {
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons(CASH_LOCK_PORT);
+
+    g_lock_sock = socket(AF_INET, SOCK_DGRAM, 0);
+    if (g_lock_sock < 0) return 0;
+
+    for (int i = 0; i < 20; i++) {
+        if (bind(g_lock_sock, (struct sockaddr *)&a, sizeof a) == 0)
+            return 1;
+        int c = socket(AF_INET, SOCK_DGRAM, 0);
+        if (c >= 0) {
+            (void)sendto(c, "stop", 4, 0, (struct sockaddr *)&a, sizeof a);
+            close(c);
+        }
+        usleep(100000);
+    }
+    close(g_lock_sock);
+    g_lock_sock = -1;
+    return 0;
+}
+
+static int poll_stop_request(void) {
+    if (g_lock_sock < 0) return 0;
+    char buf[32];
+    ssize_t n = recvfrom(g_lock_sock, buf, sizeof buf - 1, MSG_DONTWAIT, NULL, NULL);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+    return strncmp(buf, "stop", 4) == 0;
+}
+
+static int rd(uint64_t addr, void *out, size_t len) {
+    return g_pid > 0 && kx_mdbg_copyout(g_pid, (intptr_t)addr, out, len) == 0;
+}
+
+static int wr(uint64_t addr, const void *in, size_t len) {
+    return g_pid > 0 && (kx_mdbg_copyin(g_pid, in, (intptr_t)addr, len) == 0 ||
+                         kx_proc_copyin(g_pid, in, (intptr_t)addr, len) == 0);
+}
+
+static int wr_prot(uint64_t addr, const void *in, size_t len) {
+    uint64_t start = addr & ~0x3FFFULL;
+    uint64_t end   = (addr + len + 0x3FFFULL) & ~0x3FFFULL;
+    int cur = kx_get_vmem_protection(g_pid, (intptr_t)start, end - start);
+    if (cur < 0) cur = PROT_READ | PROT_EXEC;
+    if (!(cur & PROT_WRITE)) {
+        int rc = kx_mprotect(g_pid, (intptr_t)start, end - start, cur | PROT_WRITE);
+        if (rc != 0) {
+            L("mem: page 0x%llx mprotect failed (cur=%x, rc=%d)", (unsigned long long)start, cur, rc);
+            return 0;
+        }
+    }
+    int ok = wr(addr, in, len);
+    if (!(cur & PROT_WRITE))
+        (void)kx_mprotect(g_pid, (intptr_t)start, end - start, cur);
+    return ok;
+}
+
+static pid_t find_game_pid(int *mvfg_out) {
+    int mib[3] = { CTL_KERN, KERN_PROC, KERN_PROC_PROC };
+    size_t size = 0;
+    *mvfg_out = 0;
+    if (sysctl(mib, 3, NULL, &size, NULL, 0) != 0 || size == 0) return -1;
+    size += size / 4;
+    unsigned char *buf = malloc(size);
+    if (!buf) return -1;
+    pid_t pid = -1;
+    if (sysctl(mib, 3, buf, &size, NULL, 0) == 0) {
+        size_t stride = (size_t)((const struct kinfo_proc *)buf)->ki_structsize;
+        for (size_t at = 0; stride && at + stride <= size; at += stride) {
+            const struct kinfo_proc *p = (const struct kinfo_proc *)(buf + at);
+            if (pid < 0 && strncmp(p->ki_comm, "eboot.bin", COMMLEN) == 0)
+                pid = p->ki_pid;
+            if (strstr(p->ki_comm, "mvfg") != NULL)
+                *mvfg_out = 1;
+        }
+    }
+    free(buf);
+    return pid;
+}
+
+static void load_or_create_cfg(struct cash_cfg *cfg, time_t *seen_mtime, int force_log) {
+    struct stat st;
+    if (stat(CASH_CONF, &st) != 0) {
+        cash_cfg_defaults(cfg);
+        char text[1024];
+        int n = cash_cfg_format(text, sizeof text, cfg);
+        FILE *f = fopen(CASH_CONF, "w");
+        if (f && n > 0) {
+            fwrite(text, 1, (size_t)n, f);
+            fclose(f);
+            chmod(CASH_CONF, 0666);
+        } else if (f) {
+            fclose(f);
+        }
+        *seen_mtime = (stat(CASH_CONF, &st) == 0) ? st.st_mtime : 0;
+        L("cfg: created default %s", CASH_CONF);
+        return;
+    }
+
+    if (!force_log && st.st_mtime == *seen_mtime) return;
+    *seen_mtime = st.st_mtime;
+
+    char buf[2048];
+    memset(buf, 0, sizeof buf);
+    FILE *f = fopen(CASH_CONF, "r");
+    if (f) {
+        size_t r = fread(buf, 1, sizeof buf - 1, f);
+        buf[r] = 0;
+        fclose(f);
+    }
+    cash_cfg_parse(cfg, buf);
+    L("cfg: atm=%d/%d/%d buckme=%d/%d/%d hold=%dms repeat=%dms lstick=%d",
+      (int)cfg->atm_fine, (int)cfg->atm_med, (int)cfg->atm_large,
+      (int)cfg->buckme_fine, (int)cfg->buckme_med, (int)cfg->buckme_large,
+      (int)cfg->hold_delay_ms, (int)cfg->repeat_ms, (int)cfg->lock_lstick);
+}
+
+static void set_ctrl_active(int active, uint8_t mask_lstick) {
+    struct cash_ctrl c;
+    if (!rd(CASH_GAME_BASE + CASH_CTRL_RVA, &c, sizeof c) || c.magic != CASH_MAGIC)
+        return;
+    c.active         = active ? 1u : 0u;
+    c.mask_lstick    = mask_lstick ? 1u : 0u;
+    c.raw_buttons    = 0u;
+    c.raw_l2         = 0u;
+    c.raw_r2         = 0u;
+    c.primary_handle = -1;
+    c.pulse_left     = 0u;
+    c.pulse_ack      = c.pulse_req;
+    (void)wr(CASH_GAME_BASE + CASH_CTRL_RVA, &c, sizeof c);
+}
+
+/* Waits until ps5-mvfg finishes initializing and installs its scePadReadState GOT hook (if running).
+   Returns 1 when ready to hook, 0 if the game exited before ready. */
+static int wait_for_game_and_mvfg(void) {
+    if (!g_mvfg_seen) return 1;
+
+    L("attach: ps5-mvfg detected; waiting for its init and pad hook...");
+    uint64_t loader_done_at = 0;
+    for (int i = 0; i < 600; i++) {
+        if (poll_stop_request()) return 0;
+
+        int mv = 0;
+        if (find_game_pid(&mv) != g_pid) return 0;
+
+        uint64_t fmb_magic = 0, as_magic = 0, as_run = 1, as_called = 0, got = 0;
+        rd(CASH_GAME_BASE + MVFG_FMB_RVA, &fmb_magic, 8);
+        rd(CASH_GAME_BASE + MVFG_AS_RVA, &as_magic, 8);
+        rd(CASH_GAME_BASE + MVFG_AS_RVA + MVFG_AS_RUN_OFF, &as_run, 8);
+        rd(CASH_GAME_BASE + MVFG_AS_RVA + MVFG_AS_CALLED_OFF, &as_called, 8);
+        rd(CASH_GAME_BASE + CASH_PAD_GOT_RVA, &got, 8);
+
+        if (fmb_magic == MVFG_FMB_MAGIC && as_magic == MVFG_AS_MAGIC && as_called == 1 && as_run == 0) {
+            if (loader_done_at == 0) loader_done_at = now_ms();
+            /* Either GOT moved away from its original libScePad slot (0x800...) or our own hook is already there. */
+            if (got != 0 && (got < 0x800000000ULL || got >= 0x801000000ULL)) {
+                L("attach: ps5-mvfg pad hook settled at 0x%llx", (unsigned long long)got);
+                return 1;
+            }
+            if (now_ms() - loader_done_at >= 3000ULL) {
+                L("attach: proceeding 3s after ps5-mvfg loader (got=0x%llx)", (unsigned long long)got);
+                return 1;
+            }
+        }
+        usleep(100000);
+    }
+    L("attach: mvfg wait timeout; proceeding carefully");
+    return 1;
+}
+
+static int install_pad_hook(const struct cash_cfg *cfg) {
+    const uint64_t got_addr  = CASH_GAME_BASE + CASH_PAD_GOT_RVA;
+    const uint64_t ctrl_addr = CASH_GAME_BASE + CASH_CTRL_RVA;
+
+    uint64_t cur_got = 0;
+    if (!rd(got_addr, &cur_got, 8) || cur_got == 0) {
+        L("hook: scePadReadState GOT unreadable (0x%llx)", (unsigned long long)cur_got);
+        return 0;
+    }
+
+    struct cash_ctrl ctrl;
+    memset(&ctrl, 0, sizeof ctrl);
+    (void)rd(ctrl_addr, &ctrl, sizeof ctrl);
+
+    if (ctrl.magic == CASH_MAGIC &&
+        ctrl.cave_rva >= CASH_CA_LO &&
+        ctrl.cave_rva + PAD_HOOK_LEN <= CASH_CA_HI &&
+        cur_got == CASH_GAME_BASE + (uint64_t)ctrl.cave_rva) {
+        unsigned char existing[512];
+        if (PAD_HOOK_LEN <= sizeof existing &&
+            rd(CASH_GAME_BASE + (uint64_t)ctrl.cave_rva, existing, PAD_HOOK_LEN) &&
+            cash_cave_matches(existing, PAD_HOOK_CAVE, PAD_HOOK_LEN,
+                              PAD_HOOK_REL_OFF, PAD_HOOK_REL_ADDEND,
+                              CASH_GAME_BASE + (uint64_t)ctrl.cave_rva, ctrl_addr)) {
+            L("hook: reattached existing cave at 0x%llx (orig_pad=0x%llx)",
+              (unsigned long long)(CASH_GAME_BASE + (uint64_t)ctrl.cave_rva),
+              (unsigned long long)ctrl.orig_pad);
+            set_ctrl_active(0, (uint8_t)cfg->lock_lstick);
+            return 1;
+        }
+        if (ctrl.orig_pad != 0) {
+            L("hook: updating stale cave by restoring orig_pad 0x%llx first", (unsigned long long)ctrl.orig_pad);
+            if (!wr_prot(got_addr, &ctrl.orig_pad, 8)) return 0;
+            cur_got = ctrl.orig_pad;
+            usleep(50000);
+        }
+    }
+
+    unsigned char area[CASH_CA_SPAN];
+    if (!rd(CASH_GAME_BASE + CASH_CA_LO, area, sizeof area)) {
+        L("hook: code padding unreadable");
+        return 0;
+    }
+
+    uint64_t cave_rva = cash_find_free_cave(area, PAD_HOOK_LEN, CASH_CA_PREF_RVA, 16);
+    if (!cave_rva) cave_rva = cash_find_free_cave(area, PAD_HOOK_LEN, 0, 8);
+    if (!cave_rva) {
+        L("hook: no free .text padding for %u bytes", (unsigned)PAD_HOOK_LEN);
+        return 0;
+    }
+
+    const uint64_t cave_addr = CASH_GAME_BASE + cave_rva;
+    unsigned char patched[512], verify[512];
+    if (!cash_patch_cave(patched, PAD_HOOK_CAVE, PAD_HOOK_LEN,
+                         PAD_HOOK_REL_OFF, PAD_HOOK_REL_ADDEND,
+                         cave_addr, ctrl_addr)) {
+        L("hook: cave relocation out of range");
+        return 0;
+    }
+
+    if (!wr_prot(cave_addr, patched, PAD_HOOK_LEN) ||
+        !rd(cave_addr, verify, PAD_HOOK_LEN) ||
+        memcmp(patched, verify, PAD_HOOK_LEN) != 0) {
+        L("hook: cave write/verify failed at 0x%llx", (unsigned long long)cave_addr);
+        return 0;
+    }
+
+    memset(&ctrl, 0, sizeof ctrl);
+    ctrl.magic          = CASH_MAGIC;
+    ctrl.active         = 0u;
+    ctrl.orig_pad       = cur_got;
+    ctrl.cave_rva       = (uint32_t)cave_rva;
+    ctrl.mask_buttons   = BTN_MASK_DEFAULT;
+    ctrl.mask_lstick    = cfg->lock_lstick ? 1u : 0u;
+    ctrl.primary_handle = -1;
+    ctrl.pulse_reads    = 1u;
+
+    if (!wr(ctrl_addr, &ctrl, sizeof ctrl)) {
+        L("hook: failed writing cash_ctrl at 0x%llx", (unsigned long long)ctrl_addr);
+        return 0;
+    }
+
+    if (!wr_prot(got_addr, &cave_addr, 8)) {
+        L("hook: failed patching scePadReadState GOT");
+        return 0;
+    }
+
+    L("hook: installed at 0x%llx (%u bytes), orig_pad=0x%llx",
+      (unsigned long long)cave_addr, (unsigned)PAD_HOOK_LEN, (unsigned long long)cur_got);
+    return 1;
+}
+
+struct class_addrs {
+    uint64_t vm_heap;
+    uint64_t vm_size;
+    uint64_t atm_ctrl;
+    uint64_t atm_step;
+    uint64_t bm_ctrl;
+    uint64_t bm_step;
+};
+
+static int check_class_hash(uint64_t addr, uint64_t h1, uint64_t h2) {
+    uint64_t got[2] = { 0, 0 };
+    return addr != 0 && rd(addr + 0x10ULL, got, sizeof got) && got[0] == h1 && got[1] == h2;
+}
+
+static int resolve_classes(struct class_addrs *out) {
+    memset(out, 0, sizeof *out);
+    if (!rd(CASH_GAME_BASE + VM_HEAP_PTR_RVA, &out->vm_heap, 8) || out->vm_heap < 0x10000000ULL)
+        return 0;
+    if (!rd(CASH_GAME_BASE + VM_HEAP_SIZE_RVA, &out->vm_size, 8) ||
+        out->vm_size < 0x100000ULL || out->vm_size > 0x4000000ULL)
+        out->vm_size = VM_HEAP_DEFAULT_SIZE;
+
+    uint64_t def = BC_MOD_DEFAULT_BASE;
+    if (check_class_hash(def + CLS_OFF_ATM_CTRL, HASH1_ATM_CTRL, HASH2_ATM_CTRL) &&
+        check_class_hash(def + CLS_OFF_ATM_STEP, HASH1_ATM_STEP, HASH2_ATM_STEP) &&
+        check_class_hash(def + CLS_OFF_BM_CTRL,  HASH1_BM_CTRL,  HASH2_BM_CTRL) &&
+        check_class_hash(def + CLS_OFF_BM_STEP,  HASH1_BM_STEP,  HASH2_BM_STEP)) {
+        out->atm_ctrl = def + CLS_OFF_ATM_CTRL;
+        out->atm_step = def + CLS_OFF_ATM_STEP;
+        out->bm_ctrl  = def + CLS_OFF_BM_CTRL;
+        out->bm_step  = def + CLS_OFF_BM_STEP;
+        L("vm: heap=0x%llx (0x%llx bytes), fast class path ready",
+          (unsigned long long)out->vm_heap, (unsigned long long)out->vm_size);
+        return 1;
+    }
+
+    /* Fallback: locate bytecode module base via any live UI object in vm_heap, then scan 4.4 MiB module once. */
+    static unsigned char chunk[256u * 1024u];
+    uint64_t mod_base = 0;
+    for (uint64_t off = 0; off < out->vm_size && !mod_base; off += sizeof chunk) {
+        size_t todo = (size_t)((out->vm_size - off < sizeof chunk) ? (out->vm_size - off) : sizeof chunk);
+        if (!rd(out->vm_heap + off, chunk, todo)) continue;
+        for (size_t i = 0; i + 8 <= todo; i += 8) {
+            uint64_t p = cash_rd_u64(chunk, i);
+            if (p >= 0x080400000000ULL && p < 0x080600000000ULL && (p & 7ULL) == 0) {
+                uint64_t meta = 0;
+                if (rd(p + 0x28ULL, &meta, 8) && meta > p && meta - p < BC_MOD_SIZE) {
+                    uint64_t cand = meta - BC_MOD_META_OFF;
+                    if ((cand & 0xFFFFULL) == 0) {
+                        uint64_t vt = 0;
+                        if (rd(cand, &vt, 8) && vt == CASH_GAME_BASE + BC_MOD_VTABLE_RVA) {
+                            mod_base = cand;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (!mod_base) return 0;
+    unsigned char *blob = malloc(BC_MOD_SIZE);
+    if (!blob) return 0;
+    int read_ok = 1;
+    for (size_t off = 0; off < BC_MOD_SIZE; off += 0x80000u) {
+        size_t n = (BC_MOD_SIZE - off < 0x80000u) ? (BC_MOD_SIZE - off) : 0x80000u;
+        if (!rd(mod_base + off, blob + off, n)) { read_ok = 0; break; }
+    }
+    if (read_ok) {
+        out->atm_ctrl = cash_find_class_in_blob(blob, BC_MOD_SIZE, mod_base, HASH1_ATM_CTRL, HASH2_ATM_CTRL);
+        out->atm_step = cash_find_class_in_blob(blob, BC_MOD_SIZE, mod_base, HASH1_ATM_STEP, HASH2_ATM_STEP);
+        out->bm_ctrl  = cash_find_class_in_blob(blob, BC_MOD_SIZE, mod_base, HASH1_BM_CTRL,  HASH2_BM_CTRL);
+        out->bm_step  = cash_find_class_in_blob(blob, BC_MOD_SIZE, mod_base, HASH1_BM_STEP,  HASH2_BM_STEP);
+    }
+    free(blob);
+
+    int ok = out->atm_ctrl && out->atm_step && out->bm_ctrl && out->bm_step;
+    if (ok) {
+        L("vm: resolved classes via bytecode scan @ 0x%llx (atm=0x%llx bm=0x%llx)",
+          (unsigned long long)mod_base,
+          (unsigned long long)out->atm_ctrl,
+          (unsigned long long)out->bm_ctrl);
+    }
+    return ok;
+}
+
+static int try_read_screen_at(const struct class_addrs *ca, enum cash_screen_kind kind,
+                              uint64_t ctrl_addr, uint64_t step_addr, struct cash_screen *out) {
+    unsigned char cbuf[BM_CTRL_READ_LEN];
+    unsigned char sbuf[ATM_STEP_READ_LEN];
+    if (kind == SCREEN_ATM) {
+        if (!rd(ctrl_addr, cbuf, ATM_CTRL_READ_LEN)) return 0;
+        if (step_addr == 0) step_addr = cash_rd_u64(cbuf, 0x48);
+        if (step_addr < ca->vm_heap || step_addr >= ca->vm_heap + ca->vm_size) return 0;
+        if (!rd(step_addr, sbuf, ATM_STEP_READ_LEN)) return 0;
+        return cash_parse_atm(ctrl_addr, cbuf, step_addr, sbuf, ca->atm_ctrl, ca->atm_step, out);
+    }
+    if (kind == SCREEN_BUCKME) {
+        if (!rd(ctrl_addr, cbuf, BM_CTRL_READ_LEN)) return 0;
+        if (!rd(step_addr, sbuf, BM_STEP_READ_LEN)) return 0;
+        return cash_parse_buckme(ctrl_addr, cbuf, step_addr, sbuf, ca->bm_ctrl, ca->bm_step, out);
+    }
+    return 0;
+}
+
+static int scan_for_screen(const struct class_addrs *ca, struct cash_screen *out) {
+    static unsigned char chunk[256u * 1024u];
+    uint64_t bm_c = 0;
+    uint64_t bm_s = 0;
+
+    for (uint64_t off = 0; off < ca->vm_size; off += sizeof chunk) {
+        size_t todo = (size_t)((ca->vm_size - off < sizeof chunk) ? (ca->vm_size - off) : sizeof chunk);
+        if (!rd(ca->vm_heap + off, chunk, todo)) continue;
+        for (size_t i = 0; i + 8 <= todo; i += 8) {
+            uint64_t v = cash_rd_u64(chunk, i);
+            uint64_t addr = ca->vm_heap + off + (uint64_t)i;
+            if (v == ca->atm_ctrl) {
+                if (try_read_screen_at(ca, SCREEN_ATM, addr, 0, out)) return 1;
+            } else if (v == ca->bm_ctrl) {
+                bm_c = addr;
+            } else if (v == ca->bm_step) {
+                bm_s = addr;
+            }
+            if (bm_c && bm_s) {
+                if (try_read_screen_at(ca, SCREEN_BUCKME, bm_c, bm_s, out)) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+int main(void) {
+    (void)syscall(SYS_thr_set_name, -1, "hq-cash-control");
+    mkdir(CASH_DATA, 0777);
+    if (!acquire_single_instance()) return 1;
+
+    log_rotate_open();
+    L("HQ Cash Control " CASH_VERSION " started");
+
+    struct cash_cfg cfg;
+    time_t cfg_mtime = 0;
+    load_or_create_cfg(&cfg, &cfg_mtime, 1);
+    if (cfg.startup_notify)
+        ps5_notice("HQ Cash Control " CASH_VERSION, "ATM & BuckMe linear controls ready");
+
+    for (;;) {
+        if (poll_stop_request()) break;
+
+        g_pid = find_game_pid(&g_mvfg_seen);
+        if (g_pid <= 0) {
+            usleep(1000000);
+            continue;
+        }
+
+        L("game: attached to eboot.bin pid=%d (mvfg=%d)", (int)g_pid, g_mvfg_seen);
+        if (!wait_for_game_and_mvfg()) {
+            g_pid = -1;
+            usleep(500000);
+            continue;
+        }
+        if (!install_pad_hook(&cfg)) {
+            g_pid = -1;
+            usleep(2000000);
+            continue;
+        }
+
+        struct class_addrs ca;
+        memset(&ca, 0, sizeof ca);
+        while (!poll_stop_request() && find_game_pid(&g_mvfg_seen) == g_pid) {
+            if (resolve_classes(&ca)) break;
+            usleep(500000);
+        }
+        if (!ca.atm_ctrl) {
+            g_pid = -1;
+            continue;
+        }
+
+        struct cash_screen active_scr;
+        memset(&active_scr, 0, sizeof active_scr);
+        struct cash_repeater rep;
+        cash_repeater_reset(&rep);
+
+        int is_active = 0;
+        int32_t session_max = 0;
+        int awaiting_verify = 0;
+        int32_t expected_target = 0;
+        uint64_t last_pulse_done_ms = 0;
+        int pulse_was_busy = 0;
+
+        for (;;) {
+            if (poll_stop_request()) {
+                set_ctrl_active(0, (uint8_t)cfg.lock_lstick);
+                goto exit_clean;
+            }
+
+            if (!is_active) {
+                int mv = 0;
+                if (find_game_pid(&mv) != g_pid) {
+                    L("game: process ended");
+                    g_pid = -1;
+                    break;
+                }
+                load_or_create_cfg(&cfg, &cfg_mtime, 0);
+
+                struct cash_screen found;
+                if (scan_for_screen(&ca, &found)) {
+                    active_scr = found;
+                    is_active = 1;
+                    session_max = found.max_val;
+                    awaiting_verify = 0;
+                    expected_target = 0;
+                    last_pulse_done_ms = 0;
+                    pulse_was_busy = 0;
+                    cash_repeater_reset(&rep);
+                    set_ctrl_active(1, (uint8_t)cfg.lock_lstick);
+                    L("screen: %s opened (amt=%d, range=%d..%d, base=%d)",
+                      found.kind == SCREEN_ATM ? "ATM" : "BuckMe",
+                      (int)found.amount, (int)found.min_val, (int)found.max_val, (int)found.base_unit);
+                } else {
+                    usleep(120000);
+                }
+                continue;
+            }
+
+            struct cash_screen live;
+            if (!try_read_screen_at(&ca, active_scr.kind, active_scr.ctrl_addr, active_scr.step_addr, &live)) {
+                set_ctrl_active(0, (uint8_t)cfg.lock_lstick);
+                is_active = 0;
+                cash_repeater_reset(&rep);
+                L("screen: %s closed", active_scr.kind == SCREEN_ATM ? "ATM" : "BuckMe");
+                usleep(80000);
+                continue;
+            }
+
+            if (live.max_val > 0 && live.max_val < session_max)
+                session_max = live.max_val;
+
+            struct cash_ctrl ctrl;
+            if (!rd(CASH_GAME_BASE + CASH_CTRL_RVA, &ctrl, sizeof ctrl) || ctrl.magic != CASH_MAGIC) {
+                is_active = 0;
+                continue;
+            }
+
+            uint64_t t = now_ms();
+            int pulse_busy = (ctrl.pulse_req != ctrl.pulse_ack) || (ctrl.pulse_left > 0);
+            if (pulse_was_busy && !pulse_busy) {
+                last_pulse_done_ms = t;
+            }
+            pulse_was_busy = pulse_busy;
+
+            if (!pulse_busy && awaiting_verify && (t - last_pulse_done_ms >= 25ULL)) {
+                if (expected_target > live.amount &&
+                    live.amount < expected_target - live.base_unit &&
+                    live.amount >= live.min_val) {
+                    session_max = live.amount;
+                    L("guard: clamped session max to %d (expected %d)", (int)session_max, (int)expected_target);
+                }
+                awaiting_verify = 0;
+            }
+
+            int tier = cash_repeater_tick(&rep, &cfg, ctrl.raw_buttons, ctrl.raw_l2, ctrl.raw_r2, t);
+            if (tier != 0 && !pulse_busy && (last_pulse_done_ms == 0 || t - last_pulse_done_ms >= 20ULL)) {
+                int32_t delta = cash_step_for_tier(&cfg, live.kind == SCREEN_BUCKME, tier);
+                int32_t target = 0, pre = 0;
+                int need_write = 0;
+                uint32_t dir_btn = 0;
+                int32_t max_lim = (session_max >= live.min_val) ? session_max : live.max_val;
+
+                if (cash_calc_nudge(live.amount, delta, live.min_val, max_lim, live.base_unit,
+                                    &target, &pre, &need_write, &dir_btn)) {
+                    if (!need_write || (wr(live.amt_addr1, &pre, 4) && wr(live.amt_addr2, &pre, 4))) {
+                        ctrl.inject_btn = dir_btn;
+                        ctrl.pulse_req++;
+                        if (wr(CASH_GAME_BASE + CASH_CTRL_RVA + offsetof(struct cash_ctrl, inject_btn),
+                               &ctrl.inject_btn, 8)) {
+                            pulse_was_busy = 1;
+                            if (delta > 0) {
+                                awaiting_verify = 1;
+                                expected_target = target;
+                            } else {
+                                awaiting_verify = 0;
+                            }
+                        }
+                    }
+                }
+            }
+            usleep(4000);
+        }
+    }
+
+exit_clean:
+    L("HQ Cash Control stopped");
+    if (g_lock_sock >= 0) close(g_lock_sock);
+    if (g_log) fclose(g_log);
+    klock_hold();
+    return 0;
+}
