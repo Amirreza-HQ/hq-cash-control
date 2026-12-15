@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   test-and-build:
@@ -38,10 +38,12 @@ jobs:
           sha256sum hq-cash-control.elf > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: hq-cash-control-0.1.0
-          path: |
-            hq-cash-control.elf
-            SHA256SUMS.txt
-          if-no-files-found: error
+      - name: Publish to latest release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view latest >/dev/null 2>&1; then
+            gh release create latest --title "HQ Cash Control (Latest Build)" --notes "Automated CI build from main" --target main
+          fi
+          gh release upload latest hq-cash-control.elf SHA256SUMS.txt --clobber
