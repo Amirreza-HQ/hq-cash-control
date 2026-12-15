@@ -44,13 +44,14 @@ struct live_status {
     int      mvfg_auto;
     uint64_t calls;
     uint64_t pulses;
+    char     last_reject[160];
 };
 
 static struct live_status g_stat;
 static pthread_mutex_t g_stat_mx = PTHREAD_MUTEX_INITIALIZER;
 
 static void update_status(int pid, int active, int screen, int mv_ldr, int mv_auto,
-                          uint64_t calls, uint64_t pulses) {
+                          uint64_t calls, uint64_t pulses, const char *reject) {
     pthread_mutex_lock(&g_stat_mx);
     g_stat.pid         = pid;
     g_stat.active      = active;
@@ -59,6 +60,8 @@ static void update_status(int pid, int active, int screen, int mv_ldr, int mv_au
     g_stat.mvfg_auto   = mv_auto;
     g_stat.calls       = calls;
     g_stat.pulses      = pulses;
+    if (reject)
+        snprintf(g_stat.last_reject, sizeof g_stat.last_reject, "%s", reject);
     pthread_mutex_unlock(&g_stat_mx);
 }
 
@@ -135,13 +138,14 @@ static void *http_thread(void *arg) {
         pthread_mutex_unlock(&g_stat_mx);
 
         const char *sname = st.screen == SCREEN_ATM ? "ATM" : st.screen == SCREEN_BUCKME ? "BuckMe" : "idle";
+        const char *rstr  = st.last_reject[0] ? st.last_reject : "none";
         int off = snprintf(body, sizeof body,
             "HTTP/1.0 200 OK\r\n"
             "Content-Type: text/plain; charset=utf-8\r\n"
             "Connection: close\r\n\r\n"
-            "version=%s pid=%d active=%d screen=%s mvfg_ldr=%d mvfg_auto=%d calls=%llu pulses=%llu\n---\n",
+            "version=%s pid=%d active=%d screen=%s mvfg_ldr=%d mvfg_auto=%d calls=%llu pulses=%llu reject=%s\n---\n",
             CASH_VERSION, st.pid, st.active, sname, st.mvfg_loader, st.mvfg_auto,
-            (unsigned long long)st.calls, (unsigned long long)st.pulses);
+            (unsigned long long)st.calls, (unsigned long long)st.pulses, rstr);
         if (off < 0) off = 0;
 
         pthread_mutex_lock(&g_log_mx);
@@ -176,7 +180,7 @@ static int acquire_single_instance(void) {
     g_lock_sock = socket(AF_INET, SOCK_DGRAM, 0);
     if (g_lock_sock < 0) return 0;
 
-    for (int i = 0; i < 20; i++) {
+    for (int i = 0; i < 40; i++) {
         if (bind(g_lock_sock, (struct sockaddr *)&a, sizeof a) == 0)
             return 1;
         int c = socket(AF_INET, SOCK_DGRAM, 0);
@@ -599,7 +603,8 @@ static int resolve_classes(struct class_addrs *out, int log_diag) {
 }
 
 static int try_read_screen_at(const struct class_addrs *ca, enum cash_screen_kind kind,
-                              uint64_t ctrl_addr, uint64_t step_addr, struct cash_screen *out) {
+                              uint64_t ctrl_addr, uint64_t step_addr, int allow_skew,
+                              struct cash_screen *out, char *rej, size_t rej_cap) {
     unsigned char cbuf[BM_CTRL_READ_LEN];
     unsigned char sbuf[ATM_STEP_READ_LEN];
     if (kind == SCREEN_ATM) {
@@ -607,20 +612,41 @@ static int try_read_screen_at(const struct class_addrs *ca, enum cash_screen_kin
         if (step_addr == 0) step_addr = cash_rd_u64(cbuf, 0x48);
         if (step_addr < ca->vm_heap || step_addr >= ca->vm_heap + ca->vm_size) return 0;
         if (!rd(step_addr, sbuf, ATM_STEP_READ_LEN)) return 0;
-        return cash_parse_atm(ctrl_addr, cbuf, step_addr, sbuf, ca->atm_ctrl, ca->atm_step, out);
+        if (cash_parse_atm_ex(ctrl_addr, cbuf, step_addr, sbuf, ca->atm_ctrl, ca->atm_step, allow_skew, out))
+            return 1;
+        if (rej && rej_cap) {
+            snprintf(rej, rej_cap, "atm(mode=%u,amt=%d,s30=%d,s38=%d,f80=%x)",
+                     cash_rd_u32(cbuf, 0x64), cash_rd_i32(cbuf, 0x68),
+                     cash_rd_i32(sbuf, 0x30), cash_rd_i32(sbuf, 0x38),
+                     cash_rd_u32(cbuf, 0x80));
+        }
+        return 0;
     }
     if (kind == SCREEN_BUCKME) {
         if (!rd(ctrl_addr, cbuf, BM_CTRL_READ_LEN)) return 0;
         if (!rd(step_addr, sbuf, BM_STEP_READ_LEN)) return 0;
-        return cash_parse_buckme(ctrl_addr, cbuf, step_addr, sbuf, ca->bm_ctrl, ca->bm_step, out);
+        if (cash_parse_buckme_ex(ctrl_addr, cbuf, step_addr, sbuf, ca->bm_ctrl, ca->bm_step, allow_skew, out))
+            return 1;
+        if (rej && rej_cap) {
+            snprintf(rej, rej_cap, "bm(amt1=%d,amt2=%d,e0=%u,1e8=%u,1fc=%x,dc=%u)",
+                     cash_rd_i32(cbuf, 0x1CC), cash_rd_i32(sbuf, 0x008),
+                     cash_rd_u32(cbuf, 0x0E0), cash_rd_u32(cbuf, 0x1E8),
+                     cash_rd_u32(cbuf, 0x1FC), cash_rd_u32(cbuf, 0x0DC));
+        }
+        return 0;
     }
     return 0;
 }
 
-static int scan_for_screen(const struct class_addrs *ca, struct cash_screen *out) {
+static int scan_for_screen(const struct class_addrs *ca, struct cash_screen *out,
+                           char *rej, size_t rej_cap) {
     static unsigned char page[16384u];
-    uint64_t bm_c = 0;
-    uint64_t bm_s = 0;
+    uint64_t atm_c[8];
+    uint64_t bm_c[16];
+    uint64_t bm_s[16];
+    int n_atmc = 0, n_bmc = 0, n_bms = 0;
+
+    if (rej && rej_cap) rej[0] = 0;
 
     for (uint64_t off = 0; off < ca->vm_size; off += sizeof page) {
         size_t todo = (size_t)((ca->vm_size - off < sizeof page) ? (ca->vm_size - off) : sizeof page);
@@ -629,16 +655,27 @@ static int scan_for_screen(const struct class_addrs *ca, struct cash_screen *out
             uint64_t v = cash_rd_u64(page, i);
             uint64_t addr = ca->vm_heap + off + (uint64_t)i;
             if (v == ca->atm_ctrl) {
-                if (try_read_screen_at(ca, SCREEN_ATM, addr, 0, out)) return 1;
+                if (n_atmc < 8) atm_c[n_atmc++] = addr;
             } else if (v == ca->bm_ctrl) {
-                bm_c = addr;
+                if (n_bmc < 16) bm_c[n_bmc++] = addr;
             } else if (v == ca->bm_step) {
-                bm_s = addr;
-            }
-            if (bm_c && bm_s) {
-                if (try_read_screen_at(ca, SCREEN_BUCKME, bm_c, bm_s, out)) return 1;
+                if (n_bms < 16) bm_s[n_bms++] = addr;
             }
         }
+    }
+
+    for (int i = n_atmc - 1; i >= 0; i--) {
+        if (try_read_screen_at(ca, SCREEN_ATM, atm_c[i], 0, 0, out, rej, rej_cap))
+            return 1;
+    }
+    for (int i = n_bmc - 1; i >= 0; i--) {
+        for (int j = n_bms - 1; j >= 0; j--) {
+            if (try_read_screen_at(ca, SCREEN_BUCKME, bm_c[i], bm_s[j], 0, out, rej, rej_cap))
+                return 1;
+        }
+    }
+    if (rej && rej_cap && !rej[0] && (n_atmc || n_bmc || n_bms)) {
+        snprintf(rej, rej_cap, "seen(atmc=%d,bmc=%d,bms=%d)", n_atmc, n_bmc, n_bms);
     }
     return 0;
 }
@@ -668,12 +705,12 @@ int main(void) {
 
         g_pid = find_game_pid(&g_mvfg_loader, &g_mvfg_auto);
         if (g_pid <= 0) {
-            update_status(-1, 0, SCREEN_NONE, g_mvfg_loader, g_mvfg_auto, 0, 0);
+            update_status(-1, 0, SCREEN_NONE, g_mvfg_loader, g_mvfg_auto, 0, 0, "none");
             usleep(1000000);
             continue;
         }
 
-        update_status((int)g_pid, 0, SCREEN_NONE, g_mvfg_loader, g_mvfg_auto, 0, 0);
+        update_status((int)g_pid, 0, SCREEN_NONE, g_mvfg_loader, g_mvfg_auto, 0, 0, "none");
         L("game: attached to eboot.bin pid=%d (mvfg_ldr=%d mvfg_auto=%d)",
           (int)g_pid, g_mvfg_loader, g_mvfg_auto);
 
@@ -695,7 +732,7 @@ int main(void) {
             if (find_game_pid(&l, &a) != g_pid) break;
             struct cash_ctrl st_c;
             if (rd(CASH_GAME_BASE + CASH_CTRL_RVA, &st_c, sizeof st_c) && st_c.magic == CASH_MAGIC)
-                update_status((int)g_pid, 0, SCREEN_NONE, l, a, st_c.total_calls, st_c.total_pulses);
+                update_status((int)g_pid, 0, SCREEN_NONE, l, a, st_c.total_calls, st_c.total_pulses, "resolving");
             if (resolve_classes(&ca, tries == 0)) break;
             usleep(500000);
         }
@@ -710,6 +747,7 @@ int main(void) {
         cash_repeater_reset(&rep);
 
         int is_active = 0;
+        int miss_count = 0;
         int32_t session_max = 0;
         int awaiting_verify = 0;
         int32_t expected_target = 0;
@@ -732,13 +770,14 @@ int main(void) {
                 load_or_create_cfg(&cfg, &cfg_mtime, 0);
 
                 struct cash_ctrl st_c;
-                if (rd(CASH_GAME_BASE + CASH_CTRL_RVA, &st_c, sizeof st_c) && st_c.magic == CASH_MAGIC)
-                    update_status((int)g_pid, 0, SCREEN_NONE, mv_l, mv_a, st_c.total_calls, st_c.total_pulses);
+                int have_ctrl = rd(CASH_GAME_BASE + CASH_CTRL_RVA, &st_c, sizeof st_c) && st_c.magic == CASH_MAGIC;
 
                 struct cash_screen found;
-                if (scan_for_screen(&ca, &found)) {
+                char rej[160];
+                if (scan_for_screen(&ca, &found, rej, sizeof rej)) {
                     active_scr = found;
                     is_active = 1;
+                    miss_count = 0;
                     session_max = found.max_val;
                     awaiting_verify = 0;
                     expected_target = 0;
@@ -746,24 +785,34 @@ int main(void) {
                     pulse_was_busy = 0;
                     cash_repeater_reset(&rep);
                     set_ctrl_active(1, (uint8_t)cfg.lock_lstick);
+                    if (have_ctrl)
+                        update_status((int)g_pid, 1, (int)found.kind, mv_l, mv_a, st_c.total_calls, st_c.total_pulses, "none");
                     L("screen: %s opened (amt=%d, range=%d..%d, base=%d)",
-                      found.kind == SCREEN_ATM ? "ATM" : "BuckMe",
+                      found.kind == SCREEN_BUCKME ? "BuckMe" : (found.atm_mode == 2 ? "ATM Deposit" : "ATM Withdraw"),
                       (int)found.amount, (int)found.min_val, (int)found.max_val, (int)found.base_unit);
                 } else {
+                    if (have_ctrl)
+                        update_status((int)g_pid, 0, SCREEN_NONE, mv_l, mv_a, st_c.total_calls, st_c.total_pulses, rej[0] ? rej : "none");
                     usleep(120000);
                 }
                 continue;
             }
 
             struct cash_screen live;
-            if (!try_read_screen_at(&ca, active_scr.kind, active_scr.ctrl_addr, active_scr.step_addr, &live)) {
+            if (!try_read_screen_at(&ca, active_scr.kind, active_scr.ctrl_addr, active_scr.step_addr, 1, &live, NULL, 0)) {
+                if (++miss_count < 5) {
+                    usleep(4000);
+                    continue;
+                }
                 set_ctrl_active(0, (uint8_t)cfg.lock_lstick);
                 is_active = 0;
+                miss_count = 0;
                 cash_repeater_reset(&rep);
                 L("screen: %s closed", active_scr.kind == SCREEN_ATM ? "ATM" : "BuckMe");
                 usleep(80000);
                 continue;
             }
+            miss_count = 0;
 
             if (live.max_val > 0 && live.max_val < session_max)
                 session_max = live.max_val;
@@ -771,10 +820,11 @@ int main(void) {
             struct cash_ctrl ctrl;
             if (!rd(CASH_GAME_BASE + CASH_CTRL_RVA, &ctrl, sizeof ctrl) || ctrl.magic != CASH_MAGIC) {
                 is_active = 0;
+                miss_count = 0;
                 continue;
             }
             update_status((int)g_pid, 1, (int)live.kind, g_mvfg_loader, g_mvfg_auto,
-                          ctrl.total_calls, ctrl.total_pulses);
+                          ctrl.total_calls, ctrl.total_pulses, "none");
 
             uint64_t t = now_ms();
             int pulse_busy = (ctrl.pulse_req != ctrl.pulse_ack) || (ctrl.pulse_left > 0);

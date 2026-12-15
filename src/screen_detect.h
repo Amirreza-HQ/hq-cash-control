@@ -44,6 +44,7 @@ enum cash_screen_kind {
 
 struct cash_screen {
     enum cash_screen_kind kind;
+    int      atm_mode;      /* 1 = Withdraw, 2 = Deposit */
     uint64_t ctrl_addr;
     uint64_t step_addr;
     uint64_t amt_addr1;
@@ -85,10 +86,10 @@ static inline uint64_t cash_find_class_in_blob(const unsigned char *blob, size_t
     return 0;
 }
 
-static inline int cash_parse_atm(uint64_t ctrl_addr, const unsigned char *ctrl_buf,
-                                 uint64_t step_addr, const unsigned char *step_buf,
-                                 uint64_t cls_atm_ctrl, uint64_t cls_atm_step,
-                                 struct cash_screen *out) {
+static inline int cash_parse_atm_ex(uint64_t ctrl_addr, const unsigned char *ctrl_buf,
+                                    uint64_t step_addr, const unsigned char *step_buf,
+                                    uint64_t cls_atm_ctrl, uint64_t cls_atm_step,
+                                    int allow_skew, struct cash_screen *out) {
     if (!ctrl_addr || !ctrl_buf || !step_addr || !step_buf || !cls_atm_ctrl || !cls_atm_step || !out)
         return 0;
 
@@ -98,9 +99,24 @@ static inline int cash_parse_atm(uint64_t ctrl_addr, const unsigned char *ctrl_b
     if ((cash_rd_u32(ctrl_buf, 0x80) & 0x0101u) != 0x0101u) return 0;
     if ((cash_rd_u32(step_buf, 0x20) & 0x00010100u) != 0x00010100u) return 0;
 
-    int32_t amt1 = cash_rd_i32(ctrl_buf, 0x68);
-    int32_t amt2 = cash_rd_i32(step_buf, 0x30);
-    if (amt1 != amt2 || amt1 < 0 || amt1 > CASH_MAX_VALID_AMT) return 0;
+    uint32_t mode = cash_rd_u32(ctrl_buf, 0x64);
+    int32_t amt1  = cash_rd_i32(ctrl_buf, 0x68);
+    int32_t s30   = cash_rd_i32(step_buf, 0x30);
+    int32_t s38   = cash_rd_i32(step_buf, 0x38);
+    if (amt1 < 0 || amt1 > CASH_MAX_VALID_AMT) return 0;
+
+    size_t step_off = 0x30u;
+    if (mode == 2u) {
+        step_off = 0x38u;
+    } else if (mode == 1u) {
+        step_off = 0x30u;
+    } else if (s38 == amt1 && s30 != amt1) {
+        step_off = 0x38u;
+    }
+
+    int32_t amt2 = (step_off == 0x38u) ? s38 : s30;
+    int32_t diff = amt1 > amt2 ? (amt1 - amt2) : (amt2 - amt1);
+    if (diff > (allow_skew ? 1 : 0)) return 0;
 
     int32_t max_v = cash_rd_i32(ctrl_buf, 0x70);
     if (max_v < amt1 || max_v > CASH_MAX_VALID_AMT)
@@ -108,10 +124,11 @@ static inline int cash_parse_atm(uint64_t ctrl_addr, const unsigned char *ctrl_b
 
     memset(out, 0, sizeof *out);
     out->kind      = SCREEN_ATM;
+    out->atm_mode  = (int)mode;
     out->ctrl_addr = ctrl_addr;
     out->step_addr = step_addr;
     out->amt_addr1 = ctrl_addr + 0x68ULL;
-    out->amt_addr2 = step_addr + 0x30ULL;
+    out->amt_addr2 = step_addr + (uint64_t)step_off;
     out->amount    = amt1;
     out->min_val   = 0;
     out->max_val   = max_v;
@@ -119,10 +136,18 @@ static inline int cash_parse_atm(uint64_t ctrl_addr, const unsigned char *ctrl_b
     return 1;
 }
 
-static inline int cash_parse_buckme(uint64_t ctrl_addr, const unsigned char *ctrl_buf,
-                                    uint64_t step_addr, const unsigned char *step_buf,
-                                    uint64_t cls_bm_ctrl, uint64_t cls_bm_step,
-                                    struct cash_screen *out) {
+static inline int cash_parse_atm(uint64_t ctrl_addr, const unsigned char *ctrl_buf,
+                                 uint64_t step_addr, const unsigned char *step_buf,
+                                 uint64_t cls_atm_ctrl, uint64_t cls_atm_step,
+                                 struct cash_screen *out) {
+    return cash_parse_atm_ex(ctrl_addr, ctrl_buf, step_addr, step_buf,
+                             cls_atm_ctrl, cls_atm_step, 0, out);
+}
+
+static inline int cash_parse_buckme_ex(uint64_t ctrl_addr, const unsigned char *ctrl_buf,
+                                       uint64_t step_addr, const unsigned char *step_buf,
+                                       uint64_t cls_bm_ctrl, uint64_t cls_bm_step,
+                                       int allow_skew, struct cash_screen *out) {
     if (!ctrl_addr || !ctrl_buf || !step_addr || !step_buf || !cls_bm_ctrl || !cls_bm_step || !out)
         return 0;
 
@@ -130,14 +155,16 @@ static inline int cash_parse_buckme(uint64_t ctrl_addr, const unsigned char *ctr
     if (cash_rd_u64(step_buf, 0x000) != cls_bm_step) return 0;
 
     /* Active transfer-amount picker guard verified live after backing out with Circle. */
-    if (cash_rd_u32(ctrl_buf, 0x0E0) != 1u)    return 0;
-    if (cash_rd_u32(ctrl_buf, 0x1E8) != 1u)    return 0;
+    if (cash_rd_u32(ctrl_buf, 0x0E0) != 1u)     return 0;
+    if (cash_rd_u32(ctrl_buf, 0x1E8) != 1u)     return 0;
     if (cash_rd_u32(ctrl_buf, 0x1FC) != 0x100u) return 0;
-    if (cash_rd_u32(ctrl_buf, 0x0DC) != 0u)    return 0;
+    if (cash_rd_u32(ctrl_buf, 0x0DC) != 0u)     return 0;
 
     int32_t amt1 = cash_rd_i32(ctrl_buf, 0x1CC);
     int32_t amt2 = cash_rd_i32(step_buf, 0x008);
-    if (amt1 != amt2 || amt1 < 0 || amt1 > CASH_MAX_VALID_AMT) return 0;
+    if (amt1 < 0 || amt1 > CASH_MAX_VALID_AMT) return 0;
+    int32_t diff = amt1 > amt2 ? (amt1 - amt2) : (amt2 - amt1);
+    if (diff > (allow_skew ? 100 : 0)) return 0;
 
     int32_t checking  = cash_rd_i32(ctrl_buf, 0x11C);
     int32_t savings   = cash_rd_i32(ctrl_buf, 0x120);
@@ -156,6 +183,7 @@ static inline int cash_parse_buckme(uint64_t ctrl_addr, const unsigned char *ctr
 
     memset(out, 0, sizeof *out);
     out->kind      = SCREEN_BUCKME;
+    out->atm_mode  = 0;
     out->ctrl_addr = ctrl_addr;
     out->step_addr = step_addr;
     out->amt_addr1 = ctrl_addr + 0x1CCULL;
@@ -165,4 +193,12 @@ static inline int cash_parse_buckme(uint64_t ctrl_addr, const unsigned char *ctr
     out->max_val   = max_v;
     out->base_unit = 100;
     return 1;
+}
+
+static inline int cash_parse_buckme(uint64_t ctrl_addr, const unsigned char *ctrl_buf,
+                                    uint64_t step_addr, const unsigned char *step_buf,
+                                    uint64_t cls_bm_ctrl, uint64_t cls_bm_step,
+                                    struct cash_screen *out) {
+    return cash_parse_buckme_ex(ctrl_addr, ctrl_buf, step_addr, step_buf,
+                                cls_bm_ctrl, cls_bm_step, 0, out);
 }

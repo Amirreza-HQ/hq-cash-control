@@ -25,6 +25,7 @@ int main(void) {
     wr_u64(atm_ctrl, 0x48, atm_step_addr);
     wr_u32(atm_ctrl, 0x50, 1000u);
     wr_u32(atm_ctrl, 0x58, 92713u);
+    wr_u32(atm_ctrl, 0x64, 1u);
     wr_u32(atm_ctrl, 0x68, 436u);
     wr_u32(atm_ctrl, 0x70, 92713u);
     wr_u32(atm_ctrl, 0x80, 0x0101u);
@@ -37,11 +38,31 @@ int main(void) {
     struct cash_screen scr;
     assert(cash_parse_atm(atm_ctrl_addr, atm_ctrl, atm_step_addr, atm_step,
                           cls_atm_ctrl, cls_atm_step, &scr) == 1);
-    assert(scr.kind == SCREEN_ATM);
+    assert(scr.kind == SCREEN_ATM && scr.atm_mode == 1);
     assert(scr.amount == 436);
     assert(scr.min_val == 0 && scr.max_val == 92713 && scr.base_unit == 1);
     assert(scr.amt_addr1 == atm_ctrl_addr + 0x68ULL);
     assert(scr.amt_addr2 == atm_step_addr + 0x30ULL);
+
+    /* Skew tolerance on ATM Withdraw */
+    wr_u32(atm_step, 0x30, 435u);
+    assert(cash_parse_atm_ex(atm_ctrl_addr, atm_ctrl, atm_step_addr, atm_step,
+                             cls_atm_ctrl, cls_atm_step, 0, &scr) == 0);
+    assert(cash_parse_atm_ex(atm_ctrl_addr, atm_ctrl, atm_step_addr, atm_step,
+                             cls_atm_ctrl, cls_atm_step, 1, &scr) == 1);
+
+    /* Exact live ATM Deposit snapshot (mode=2, amount=712, pocket max=1000, step+0x38=712) */
+    wr_u32(atm_ctrl, 0x64, 2u);
+    wr_u32(atm_ctrl, 0x68, 712u);
+    wr_u32(atm_ctrl, 0x70, 1000u);
+    wr_u32(atm_step, 0x30, 0u);
+    wr_u32(atm_step, 0x38, 712u);
+    assert(cash_parse_atm(atm_ctrl_addr, atm_ctrl, atm_step_addr, atm_step,
+                          cls_atm_ctrl, cls_atm_step, &scr) == 1);
+    assert(scr.kind == SCREEN_ATM && scr.atm_mode == 2);
+    assert(scr.amount == 712 && scr.max_val == 1000 && scr.base_unit == 1);
+    assert(scr.amt_addr1 == atm_ctrl_addr + 0x68ULL);
+    assert(scr.amt_addr2 == atm_step_addr + 0x38ULL);
 
     /* Inactive ATM flag rejects match */
     wr_u32(atm_ctrl, 0x80, 0x0000u);
@@ -78,6 +99,14 @@ int main(void) {
     assert(scr.min_val == 100 && scr.max_val == 66400 && scr.base_unit == 100);
     assert(scr.amt_addr1 == bm_ctrl_addr + 0x1CCULL);
     assert(scr.amt_addr2 == bm_step_addr + 0x008ULL);
+
+    /* 1-step skew tolerance on BuckMe ($100) */
+    wr_u32(bm_step, 0x008, 2900u);
+    assert(cash_parse_buckme_ex(bm_ctrl_addr, bm_ctrl, bm_step_addr, bm_step,
+                                cls_bm_ctrl, cls_bm_step, 0, &scr) == 0);
+    assert(cash_parse_buckme_ex(bm_ctrl_addr, bm_ctrl, bm_step_addr, bm_step,
+                                cls_bm_ctrl, cls_bm_step, 1, &scr) == 1);
+    wr_u32(bm_step, 0x008, 3000u);
 
     /* Exiting BuckMe transfer picker with Circle zeroes +0xE0, +0x1E8, +0x1FC */
     wr_u32(bm_ctrl, 0x0E0, 0u);
