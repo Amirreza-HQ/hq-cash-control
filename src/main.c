@@ -474,7 +474,53 @@ static int check_class_hash(uint64_t addr, uint64_t h1, uint64_t h2) {
     return addr != 0 && rd(addr + 0x10ULL, got, sizeof got) && got[0] == h1 && got[1] == h2;
 }
 
-static int resolve_classes(struct class_addrs *out) {
+static int check_4_classes(uint64_t mod_base, struct class_addrs *out) {
+    if (check_class_hash(mod_base + CLS_OFF_ATM_CTRL, HASH1_ATM_CTRL, HASH2_ATM_CTRL) &&
+        check_class_hash(mod_base + CLS_OFF_ATM_STEP, HASH1_ATM_STEP, HASH2_ATM_STEP) &&
+        check_class_hash(mod_base + CLS_OFF_BM_CTRL,  HASH1_BM_CTRL,  HASH2_BM_CTRL) &&
+        check_class_hash(mod_base + CLS_OFF_BM_STEP,  HASH1_BM_STEP,  HASH2_BM_STEP)) {
+        out->atm_ctrl = mod_base + CLS_OFF_ATM_CTRL;
+        out->atm_step = mod_base + CLS_OFF_ATM_STEP;
+        out->bm_ctrl  = mod_base + CLS_OFF_BM_CTRL;
+        out->bm_step  = mod_base + CLS_OFF_BM_STEP;
+        return 1;
+    }
+    return 0;
+}
+
+static int scan_mod_chunks(uint64_t mod_base, struct class_addrs *out) {
+    unsigned char buf[32u + 16384u];
+    memset(buf, 0, sizeof buf);
+    int prev_valid = 0;
+
+    for (size_t off = 0; off < BC_MOD_SIZE; off += 16384u) {
+        size_t n = (BC_MOD_SIZE - off < 16384u) ? (BC_MOD_SIZE - off) : 16384u;
+        if (!rd(mod_base + off, buf + 32u, n)) {
+            prev_valid = 0;
+            continue;
+        }
+        const unsigned char *scan = prev_valid ? buf : (buf + 32u);
+        size_t scan_len = prev_valid ? (32u + n) : n;
+        uint64_t scan_base = prev_valid ? (mod_base + off - 32u) : (mod_base + off);
+
+        if (!out->atm_ctrl) out->atm_ctrl = cash_find_class_in_blob(scan, scan_len, scan_base, HASH1_ATM_CTRL, HASH2_ATM_CTRL);
+        if (!out->atm_step) out->atm_step = cash_find_class_in_blob(scan, scan_len, scan_base, HASH1_ATM_STEP, HASH2_ATM_STEP);
+        if (!out->bm_ctrl)  out->bm_ctrl  = cash_find_class_in_blob(scan, scan_len, scan_base, HASH1_BM_CTRL,  HASH2_BM_CTRL);
+        if (!out->bm_step)  out->bm_step  = cash_find_class_in_blob(scan, scan_len, scan_base, HASH1_BM_STEP,  HASH2_BM_STEP);
+        if (out->atm_ctrl && out->atm_step && out->bm_ctrl && out->bm_step)
+            return 1;
+
+        if (n >= 32u) {
+            memcpy(buf, buf + n, 32u);
+            prev_valid = 1;
+        } else {
+            prev_valid = 0;
+        }
+    }
+    return 0;
+}
+
+static int resolve_classes(struct class_addrs *out, int log_diag) {
     memset(out, 0, sizeof *out);
     if (!rd(CASH_GAME_BASE + VM_HEAP_PTR_RVA, &out->vm_heap, 8) || out->vm_heap < 0x10000000ULL)
         return 0;
@@ -482,67 +528,74 @@ static int resolve_classes(struct class_addrs *out) {
         out->vm_size < 0x100000ULL || out->vm_size > 0x4000000ULL)
         out->vm_size = VM_HEAP_DEFAULT_SIZE;
 
-    uint64_t def = BC_MOD_DEFAULT_BASE;
-    if (check_class_hash(def + CLS_OFF_ATM_CTRL, HASH1_ATM_CTRL, HASH2_ATM_CTRL) &&
-        check_class_hash(def + CLS_OFF_ATM_STEP, HASH1_ATM_STEP, HASH2_ATM_STEP) &&
-        check_class_hash(def + CLS_OFF_BM_CTRL,  HASH1_BM_CTRL,  HASH2_BM_CTRL) &&
-        check_class_hash(def + CLS_OFF_BM_STEP,  HASH1_BM_STEP,  HASH2_BM_STEP)) {
-        out->atm_ctrl = def + CLS_OFF_ATM_CTRL;
-        out->atm_step = def + CLS_OFF_ATM_STEP;
-        out->bm_ctrl  = def + CLS_OFF_BM_CTRL;
-        out->bm_step  = def + CLS_OFF_BM_STEP;
+    if (check_4_classes(BC_MOD_DEFAULT_BASE, out)) {
         L("vm: heap=0x%llx (0x%llx bytes), fast class path ready",
           (unsigned long long)out->vm_heap, (unsigned long long)out->vm_size);
         return 1;
     }
 
-    static unsigned char chunk[256u * 1024u];
-    uint64_t mod_base = 0;
-    for (uint64_t off = 0; off < out->vm_size && !mod_base; off += sizeof chunk) {
-        size_t todo = (size_t)((out->vm_size - off < sizeof chunk) ? (out->vm_size - off) : sizeof chunk);
-        if (!rd(out->vm_heap + off, chunk, todo)) continue;
+    /* Deduplicated 16 KiB page scan across vm_heap to locate ASLR bytecode module base. */
+    static unsigned char page[16384u];
+    static uint64_t seen_p[2048];
+    uint64_t seen_cand[32];
+    int n_cand = 0;
+    memset(seen_p, 0, sizeof seen_p);
+    memset(seen_cand, 0, sizeof seen_cand);
+
+    uint64_t pages_ok = 0, uniq_p = 0, sample_p = 0, sample_meta = 0;
+    for (uint64_t off = 0; off < out->vm_size; off += sizeof page) {
+        size_t todo = (size_t)((out->vm_size - off < sizeof page) ? (out->vm_size - off) : sizeof page);
+        if (!rd(out->vm_heap + off, page, todo)) continue;
+        pages_ok++;
+
         for (size_t i = 0; i + 8 <= todo; i += 8) {
-            uint64_t p = cash_rd_u64(chunk, i);
-            if (p >= 0x080400000000ULL && p < 0x080600000000ULL && (p & 7ULL) == 0) {
-                uint64_t meta = 0;
-                if (rd(p + 0x28ULL, &meta, 8) && meta > p && meta - p < BC_MOD_SIZE) {
-                    uint64_t cand = meta - BC_MOD_META_OFF;
-                    if ((cand & 0xFFFFULL) == 0) {
-                        uint64_t vt = 0;
-                        if (rd(cand, &vt, 8) && vt == CASH_GAME_BASE + BC_MOD_VTABLE_RVA) {
-                            mod_base = cand;
-                            break;
-                        }
-                    }
-                }
+            uint64_t p = cash_rd_u64(page, i);
+            if (p < 0x080000000000ULL || p >= 0x090000000000ULL || (p & 7ULL) != 0)
+                continue;
+
+            uint32_t h = (uint32_t)((p >> 3) * 0x9E3779B9u) & 2047u;
+            int seen = 0;
+            for (uint32_t s = 0; s < 32u; s++) {
+                uint32_t idx = (h + s) & 2047u;
+                if (seen_p[idx] == p) { seen = 1; break; }
+                if (seen_p[idx] == 0) { seen_p[idx] = p; break; }
+            }
+            if (seen) continue;
+            uniq_p++;
+            if (!sample_p) sample_p = p;
+
+            uint64_t hdr[6];
+            if (!rd(p, hdr, sizeof hdr)) continue;
+            uint64_t meta = hdr[5];
+            if (!sample_meta && meta) sample_meta = meta;
+            if (meta <= p || meta - p >= BC_MOD_SIZE) continue;
+
+            uint64_t cand = meta - BC_MOD_META_OFF;
+            if ((cand & 0xFFFFULL) != 0) continue;
+
+            int cand_seen = 0;
+            for (int k = 0; k < n_cand; k++) {
+                if (seen_cand[k] == cand) { cand_seen = 1; break; }
+            }
+            if (cand_seen) continue;
+            if (n_cand < 32) seen_cand[n_cand++] = cand;
+
+            if (check_4_classes(cand, out) || scan_mod_chunks(cand, out)) {
+                L("vm: resolved classes @ 0x%llx (heap=0x%llx pages=%llu uniq=%llu)",
+                  (unsigned long long)cand, (unsigned long long)out->vm_heap,
+                  (unsigned long long)pages_ok, (unsigned long long)uniq_p);
+                return 1;
             }
         }
     }
 
-    if (!mod_base) return 0;
-    unsigned char *blob = malloc(BC_MOD_SIZE);
-    if (!blob) return 0;
-    int read_ok = 1;
-    for (size_t off = 0; off < BC_MOD_SIZE; off += 0x80000u) {
-        size_t n = (BC_MOD_SIZE - off < 0x80000u) ? (BC_MOD_SIZE - off) : 0x80000u;
-        if (!rd(mod_base + off, blob + off, n)) { read_ok = 0; break; }
+    if (log_diag) {
+        L("vm: resolve failed (heap=0x%llx size=0x%llx pages_ok=%llu uniq_p=%llu sample_p=0x%llx sample_meta=0x%llx)",
+          (unsigned long long)out->vm_heap, (unsigned long long)out->vm_size,
+          (unsigned long long)pages_ok, (unsigned long long)uniq_p,
+          (unsigned long long)sample_p, (unsigned long long)sample_meta);
     }
-    if (read_ok) {
-        out->atm_ctrl = cash_find_class_in_blob(blob, BC_MOD_SIZE, mod_base, HASH1_ATM_CTRL, HASH2_ATM_CTRL);
-        out->atm_step = cash_find_class_in_blob(blob, BC_MOD_SIZE, mod_base, HASH1_ATM_STEP, HASH2_ATM_STEP);
-        out->bm_ctrl  = cash_find_class_in_blob(blob, BC_MOD_SIZE, mod_base, HASH1_BM_CTRL,  HASH2_BM_CTRL);
-        out->bm_step  = cash_find_class_in_blob(blob, BC_MOD_SIZE, mod_base, HASH1_BM_STEP,  HASH2_BM_STEP);
-    }
-    free(blob);
-
-    int ok = out->atm_ctrl && out->atm_step && out->bm_ctrl && out->bm_step;
-    if (ok) {
-        L("vm: resolved classes via bytecode scan @ 0x%llx (atm=0x%llx bm=0x%llx)",
-          (unsigned long long)mod_base,
-          (unsigned long long)out->atm_ctrl,
-          (unsigned long long)out->bm_ctrl);
-    }
-    return ok;
+    return 0;
 }
 
 static int try_read_screen_at(const struct class_addrs *ca, enum cash_screen_kind kind,
@@ -565,15 +618,15 @@ static int try_read_screen_at(const struct class_addrs *ca, enum cash_screen_kin
 }
 
 static int scan_for_screen(const struct class_addrs *ca, struct cash_screen *out) {
-    static unsigned char chunk[256u * 1024u];
+    static unsigned char page[16384u];
     uint64_t bm_c = 0;
     uint64_t bm_s = 0;
 
-    for (uint64_t off = 0; off < ca->vm_size; off += sizeof chunk) {
-        size_t todo = (size_t)((ca->vm_size - off < sizeof chunk) ? (ca->vm_size - off) : sizeof chunk);
-        if (!rd(ca->vm_heap + off, chunk, todo)) continue;
+    for (uint64_t off = 0; off < ca->vm_size; off += sizeof page) {
+        size_t todo = (size_t)((ca->vm_size - off < sizeof page) ? (ca->vm_size - off) : sizeof page);
+        if (!rd(ca->vm_heap + off, page, todo)) continue;
         for (size_t i = 0; i + 8 <= todo; i += 8) {
-            uint64_t v = cash_rd_u64(chunk, i);
+            uint64_t v = cash_rd_u64(page, i);
             uint64_t addr = ca->vm_heap + off + (uint64_t)i;
             if (v == ca->atm_ctrl) {
                 if (try_read_screen_at(ca, SCREEN_ATM, addr, 0, out)) return 1;
@@ -637,10 +690,13 @@ int main(void) {
 
         struct class_addrs ca;
         memset(&ca, 0, sizeof ca);
-        while (!poll_stop_request()) {
+        for (int tries = 0; !poll_stop_request(); tries++) {
             int l = 0, a = 0;
             if (find_game_pid(&l, &a) != g_pid) break;
-            if (resolve_classes(&ca)) break;
+            struct cash_ctrl st_c;
+            if (rd(CASH_GAME_BASE + CASH_CTRL_RVA, &st_c, sizeof st_c) && st_c.magic == CASH_MAGIC)
+                update_status((int)g_pid, 0, SCREEN_NONE, l, a, st_c.total_calls, st_c.total_pulses);
+            if (resolve_classes(&ca, tries == 0)) break;
             usleep(500000);
         }
         if (!ca.atm_ctrl) {
