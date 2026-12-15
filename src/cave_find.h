@@ -7,7 +7,7 @@
 #define CASH_CA_LO         0x8F69300ULL
 #define CASH_CA_HI         0x8F6C000ULL
 #define CASH_CA_SPAN       ((size_t)(CASH_CA_HI - CASH_CA_LO))  /* 0x2D00 = 11520 bytes */
-#define CASH_CA_PREF_RVA   0x8F6B800ULL
+#define CASH_CA_PREF_RVA   0x8F69C00ULL
 
 #define MVFG_FMB_RVA       0xE7C5800ULL
 #define MVFG_FMB_MAGIC     0x4742444D46365347ULL   /* "GS6FMDBG" */

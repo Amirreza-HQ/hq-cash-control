@@ -31,8 +31,8 @@ int main(void) {
         0x53, 0x4C, 0x8D, 0x2D, 0x00, 0x00, 0x00, 0x00, 0x48, 0x89, 0xC0, 0x5B, 0xC3, 0x90, 0x90, 0x90
     };
     unsigned char dst[16];
-    uint64_t cave_addr = 0x000000000936B800ULL;
-    uint64_t ctrl_addr = 0x000000000EBC6000ULL;
+    uint64_t cave_addr = 0x0000000009369C00ULL;
+    uint64_t ctrl_addr = 0x000000000EBC5C00ULL;
     assert(cash_patch_cave(dst, tmpl, sizeof tmpl, 4, -4, cave_addr, ctrl_addr) == 1);
 
     int32_t disp = 0;

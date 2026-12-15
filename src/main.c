@@ -1,6 +1,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -29,9 +30,37 @@
 int sceKernelSendNotificationRequest(int device, void *req, size_t size, int blocking);
 
 static FILE *g_log = NULL;
+static pthread_mutex_t g_log_mx = PTHREAD_MUTEX_INITIALIZER;
 static int   g_lock_sock = -1;
 static pid_t g_pid = -1;
-static int   g_mvfg_seen = 0;
+static int   g_mvfg_loader = 0;
+static int   g_mvfg_auto = 0;
+
+struct live_status {
+    int      pid;
+    int      active;
+    int      screen;
+    int      mvfg_loader;
+    int      mvfg_auto;
+    uint64_t calls;
+    uint64_t pulses;
+};
+
+static struct live_status g_stat;
+static pthread_mutex_t g_stat_mx = PTHREAD_MUTEX_INITIALIZER;
+
+static void update_status(int pid, int active, int screen, int mv_ldr, int mv_auto,
+                          uint64_t calls, uint64_t pulses) {
+    pthread_mutex_lock(&g_stat_mx);
+    g_stat.pid         = pid;
+    g_stat.active      = active;
+    g_stat.screen      = screen;
+    g_stat.mvfg_loader = mv_ldr;
+    g_stat.mvfg_auto   = mv_auto;
+    g_stat.calls       = calls;
+    g_stat.pulses      = pulses;
+    pthread_mutex_unlock(&g_stat_mx);
+}
 
 static void L(const char *fmt, ...) {
     char msg[1024];
@@ -39,10 +68,12 @@ static void L(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
+    pthread_mutex_lock(&g_log_mx);
     if (g_log) {
         fprintf(g_log, "%ld %s\n", (long)time(NULL), msg);
         fflush(g_log);
     }
+    pthread_mutex_unlock(&g_log_mx);
 }
 
 static uint64_t now_ms(void) {
@@ -71,12 +102,76 @@ static void log_rotate_open(void) {
     g_log = fopen(CASH_LOG, "w");
 }
 
+static void *http_thread(void *arg) {
+    (void)arg;
+    int srv = socket(AF_INET, SOCK_STREAM, 0);
+    if (srv < 0) return NULL;
+    int yes = 1;
+    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family      = AF_INET;
+    sa.sin_port        = htons(CASH_HTTP_PORT);
+    sa.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(srv, (struct sockaddr *)&sa, sizeof sa) != 0 || listen(srv, 4) != 0) {
+        close(srv);
+        return NULL;
+    }
+
+    static char body[36u * 1024u];
+    static char reqbuf[1024];
+    for (;;) {
+        int cli = accept(srv, NULL, NULL);
+        if (cli < 0) {
+            usleep(100000);
+            continue;
+        }
+        (void)recv(cli, reqbuf, sizeof reqbuf - 1, 0);
+
+        struct live_status st;
+        pthread_mutex_lock(&g_stat_mx);
+        st = g_stat;
+        pthread_mutex_unlock(&g_stat_mx);
+
+        const char *sname = st.screen == SCREEN_ATM ? "ATM" : st.screen == SCREEN_BUCKME ? "BuckMe" : "idle";
+        int off = snprintf(body, sizeof body,
+            "HTTP/1.0 200 OK\r\n"
+            "Content-Type: text/plain; charset=utf-8\r\n"
+            "Connection: close\r\n\r\n"
+            "version=%s pid=%d active=%d screen=%s mvfg_ldr=%d mvfg_auto=%d calls=%llu pulses=%llu\n---\n",
+            CASH_VERSION, st.pid, st.active, sname, st.mvfg_loader, st.mvfg_auto,
+            (unsigned long long)st.calls, (unsigned long long)st.pulses);
+        if (off < 0) off = 0;
+
+        pthread_mutex_lock(&g_log_mx);
+        FILE *f = fopen(CASH_LOG, "r");
+        if (f && (size_t)off < sizeof body - 1) {
+            size_t avail = (sizeof body - 1) - (size_t)off;
+            if (avail > 32768u) avail = 32768u;
+            size_t n = fread(body + off, 1, avail, f);
+            off += (int)n;
+        }
+        if (f) fclose(f);
+        pthread_mutex_unlock(&g_log_mx);
+
+        size_t sent = 0;
+        while (sent < (size_t)off) {
+            ssize_t w = send(cli, body + sent, (size_t)off - sent, 0);
+            if (w <= 0) break;
+            sent += (size_t)w;
+        }
+        close(cli);
+    }
+    return NULL;
+}
+
 static int acquire_single_instance(void) {
     struct sockaddr_in a;
     memset(&a, 0, sizeof a);
-    a.sin_family = AF_INET;
+    a.sin_family      = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    a.sin_port = htons(CASH_LOCK_PORT);
+    a.sin_port        = htons(CASH_LOCK_PORT);
 
     g_lock_sock = socket(AF_INET, SOCK_DGRAM, 0);
     if (g_lock_sock < 0) return 0;
@@ -132,10 +227,11 @@ static int wr_prot(uint64_t addr, const void *in, size_t len) {
     return ok;
 }
 
-static pid_t find_game_pid(int *mvfg_out) {
+static pid_t find_game_pid(int *mvfg_loader_out, int *mvfg_auto_out) {
     int mib[3] = { CTL_KERN, KERN_PROC, KERN_PROC_PROC };
     size_t size = 0;
-    *mvfg_out = 0;
+    if (mvfg_loader_out) *mvfg_loader_out = 0;
+    if (mvfg_auto_out)   *mvfg_auto_out   = 0;
     if (sysctl(mib, 3, NULL, &size, NULL, 0) != 0 || size == 0) return -1;
     size += size / 4;
     unsigned char *buf = malloc(size);
@@ -147,8 +243,10 @@ static pid_t find_game_pid(int *mvfg_out) {
             const struct kinfo_proc *p = (const struct kinfo_proc *)(buf + at);
             if (pid < 0 && strncmp(p->ki_comm, "eboot.bin", COMMLEN) == 0)
                 pid = p->ki_pid;
-            if (strstr(p->ki_comm, "mvfg") != NULL)
-                *mvfg_out = 1;
+            if (mvfg_auto_out && strstr(p->ki_comm, "auto-ps5-mvfg") != NULL)
+                *mvfg_auto_out = 1;
+            else if (mvfg_loader_out && strstr(p->ki_comm, "ps5-mvfg") != NULL)
+                *mvfg_loader_out = 1;
         }
     }
     free(buf);
@@ -208,28 +306,42 @@ static void set_ctrl_active(int active, uint8_t mask_lstick) {
 }
 
 /* Waits until ps5-mvfg finishes initializing and installs its scePadReadState GOT hook (if running).
-   Returns 1 when ready to hook, 0 if the game exited before ready. */
+   Matches HQ Radio's 5-minute window and cleanly handles manual/auto-ps5-mvfg states. */
 static int wait_for_game_and_mvfg(void) {
-    if (!g_mvfg_seen) return 1;
+    if (!g_mvfg_loader && !g_mvfg_auto) {
+        for (int i = 0; i < 50; i++) {
+            if (poll_stop_request()) return 0;
+            int mv_l = 0, mv_a = 0;
+            if (find_game_pid(&mv_l, &mv_a) != g_pid) return 0;
+            uint64_t got = 0;
+            if (rd(CASH_GAME_BASE + CASH_PAD_GOT_RVA, &got, 8) && got != 0)
+                return 1;
+            usleep(100000);
+        }
+        return 1;
+    }
 
-    L("attach: ps5-mvfg detected; waiting for its init and pad hook...");
+    L("attach: ps5-mvfg detected (loader=%d auto=%d); waiting up to 5 min for its init...",
+      g_mvfg_loader, g_mvfg_auto);
+    uint64_t start_ms       = now_ms();
     uint64_t loader_done_at = 0;
-    for (int i = 0; i < 600; i++) {
+    int      saw_loader     = g_mvfg_loader;
+
+    for (int i = 0; i < 3000; i++) {
         if (poll_stop_request()) return 0;
 
-        int mv = 0;
-        if (find_game_pid(&mv) != g_pid) return 0;
+        int mv_ldr = 0, mv_auto = 0;
+        if (find_game_pid(&mv_ldr, &mv_auto) != g_pid) return 0;
+        if (mv_ldr) saw_loader = 1;
 
-        uint64_t fmb_magic = 0, as_magic = 0, as_run = 1, as_called = 0, got = 0;
-        rd(CASH_GAME_BASE + MVFG_FMB_RVA, &fmb_magic, 8);
+        uint64_t as_magic = 0, as_run = 1, as_called = 0, got = 0;
         rd(CASH_GAME_BASE + MVFG_AS_RVA, &as_magic, 8);
         rd(CASH_GAME_BASE + MVFG_AS_RVA + MVFG_AS_RUN_OFF, &as_run, 8);
         rd(CASH_GAME_BASE + MVFG_AS_RVA + MVFG_AS_CALLED_OFF, &as_called, 8);
         rd(CASH_GAME_BASE + CASH_PAD_GOT_RVA, &got, 8);
 
-        if (fmb_magic == MVFG_FMB_MAGIC && as_magic == MVFG_AS_MAGIC && as_called == 1 && as_run == 0) {
+        if (as_magic == MVFG_AS_MAGIC && as_called == 1 && as_run == 0) {
             if (loader_done_at == 0) loader_done_at = now_ms();
-            /* Either GOT moved away from its original libScePad slot (0x800...) or our own hook is already there. */
             if (got != 0 && (got < 0x800000000ULL || got >= 0x801000000ULL)) {
                 L("attach: ps5-mvfg pad hook settled at 0x%llx", (unsigned long long)got);
                 return 1;
@@ -238,10 +350,20 @@ static int wait_for_game_and_mvfg(void) {
                 L("attach: proceeding 3s after ps5-mvfg loader (got=0x%llx)", (unsigned long long)got);
                 return 1;
             }
+        } else if (saw_loader && !mv_ldr && as_called != 1) {
+            /* Loader exited without activating module (disabled or refused); wait 2s and proceed. */
+            if (now_ms() - start_ms >= 2000ULL) {
+                L("attach: ps5-mvfg loader exited without module (as_magic=0x%llx); proceeding",
+                  (unsigned long long)as_magic);
+                return 1;
+            }
+        } else if (!saw_loader && mv_auto && as_magic == 0 && (now_ms() - start_ms >= 12000ULL)) {
+            L("attach: auto-ps5-mvfg only and no loader active after 12s; proceeding");
+            return 1;
         }
         usleep(100000);
     }
-    L("attach: mvfg wait timeout; proceeding carefully");
+    L("attach: mvfg wait timeout (5 min); proceeding carefully");
     return 1;
 }
 
@@ -332,8 +454,9 @@ static int install_pad_hook(const struct cash_cfg *cfg) {
         return 0;
     }
 
-    L("hook: installed at 0x%llx (%u bytes), orig_pad=0x%llx",
-      (unsigned long long)cave_addr, (unsigned)PAD_HOOK_LEN, (unsigned long long)cur_got);
+    L("hook: installed at 0x%llx (%u bytes), ctrl=0x%llx, orig_pad=0x%llx",
+      (unsigned long long)cave_addr, (unsigned)PAD_HOOK_LEN,
+      (unsigned long long)ctrl_addr, (unsigned long long)cur_got);
     return 1;
 }
 
@@ -373,7 +496,6 @@ static int resolve_classes(struct class_addrs *out) {
         return 1;
     }
 
-    /* Fallback: locate bytecode module base via any live UI object in vm_heap, then scan 4.4 MiB module once. */
     static unsigned char chunk[256u * 1024u];
     uint64_t mod_base = 0;
     for (uint64_t off = 0; off < out->vm_size && !mod_base; off += sizeof chunk) {
@@ -474,7 +596,13 @@ int main(void) {
     if (!acquire_single_instance()) return 1;
 
     log_rotate_open();
-    L("HQ Cash Control " CASH_VERSION " started");
+    L("HQ Cash Control " CASH_VERSION " started (http port %d)", CASH_HTTP_PORT);
+
+    {
+        pthread_t th;
+        if (pthread_create(&th, NULL, http_thread, NULL) == 0)
+            pthread_detach(th);
+    }
 
     struct cash_cfg cfg;
     time_t cfg_mtime = 0;
@@ -485,13 +613,17 @@ int main(void) {
     for (;;) {
         if (poll_stop_request()) break;
 
-        g_pid = find_game_pid(&g_mvfg_seen);
+        g_pid = find_game_pid(&g_mvfg_loader, &g_mvfg_auto);
         if (g_pid <= 0) {
+            update_status(-1, 0, SCREEN_NONE, g_mvfg_loader, g_mvfg_auto, 0, 0);
             usleep(1000000);
             continue;
         }
 
-        L("game: attached to eboot.bin pid=%d (mvfg=%d)", (int)g_pid, g_mvfg_seen);
+        update_status((int)g_pid, 0, SCREEN_NONE, g_mvfg_loader, g_mvfg_auto, 0, 0);
+        L("game: attached to eboot.bin pid=%d (mvfg_ldr=%d mvfg_auto=%d)",
+          (int)g_pid, g_mvfg_loader, g_mvfg_auto);
+
         if (!wait_for_game_and_mvfg()) {
             g_pid = -1;
             usleep(500000);
@@ -505,7 +637,9 @@ int main(void) {
 
         struct class_addrs ca;
         memset(&ca, 0, sizeof ca);
-        while (!poll_stop_request() && find_game_pid(&g_mvfg_seen) == g_pid) {
+        while (!poll_stop_request()) {
+            int l = 0, a = 0;
+            if (find_game_pid(&l, &a) != g_pid) break;
             if (resolve_classes(&ca)) break;
             usleep(500000);
         }
@@ -533,13 +667,17 @@ int main(void) {
             }
 
             if (!is_active) {
-                int mv = 0;
-                if (find_game_pid(&mv) != g_pid) {
+                int mv_l = 0, mv_a = 0;
+                if (find_game_pid(&mv_l, &mv_a) != g_pid) {
                     L("game: process ended");
                     g_pid = -1;
                     break;
                 }
                 load_or_create_cfg(&cfg, &cfg_mtime, 0);
+
+                struct cash_ctrl st_c;
+                if (rd(CASH_GAME_BASE + CASH_CTRL_RVA, &st_c, sizeof st_c) && st_c.magic == CASH_MAGIC)
+                    update_status((int)g_pid, 0, SCREEN_NONE, mv_l, mv_a, st_c.total_calls, st_c.total_pulses);
 
                 struct cash_screen found;
                 if (scan_for_screen(&ca, &found)) {
@@ -579,6 +717,8 @@ int main(void) {
                 is_active = 0;
                 continue;
             }
+            update_status((int)g_pid, 1, (int)live.kind, g_mvfg_loader, g_mvfg_auto,
+                          ctrl.total_calls, ctrl.total_pulses);
 
             uint64_t t = now_ms();
             int pulse_busy = (ctrl.pulse_req != ctrl.pulse_ack) || (ctrl.pulse_left > 0);
@@ -597,8 +737,17 @@ int main(void) {
                 awaiting_verify = 0;
             }
 
-            int tier = cash_repeater_tick(&rep, &cfg, ctrl.raw_buttons, ctrl.raw_l2, ctrl.raw_r2, t);
-            if (tier != 0 && !pulse_busy && (last_pulse_done_ms == 0 || t - last_pulse_done_ms >= 20ULL)) {
+            int can_fire = !pulse_busy && (last_pulse_done_ms == 0 || t - last_pulse_done_ms >= 20ULL);
+            int tier = 0;
+            if (can_fire) {
+                tier = cash_repeater_tick(&rep, &cfg, ctrl.raw_buttons, ctrl.raw_l2, ctrl.raw_r2, t);
+            } else if (ctrl.raw_buttons == 0 &&
+                       (int)ctrl.raw_l2 < cfg.trigger_release &&
+                       (int)ctrl.raw_r2 < cfg.trigger_release) {
+                (void)cash_repeater_tick(&rep, &cfg, 0, 0, 0, t);
+            }
+
+            if (tier != 0) {
                 int32_t delta = cash_step_for_tier(&cfg, live.kind == SCREEN_BUCKME, tier);
                 int32_t target = 0, pre = 0;
                 int need_write = 0;
@@ -629,8 +778,10 @@ int main(void) {
 
 exit_clean:
     L("HQ Cash Control stopped");
+    pthread_mutex_lock(&g_log_mx);
+    if (g_log) { fclose(g_log); g_log = NULL; }
+    pthread_mutex_unlock(&g_log_mx);
     if (g_lock_sock >= 0) close(g_lock_sock);
-    if (g_log) fclose(g_log);
     klock_hold();
     return 0;
 }
