@@ -615,10 +615,10 @@ static int try_read_screen_at(const struct class_addrs *ca, enum cash_screen_kin
         if (cash_parse_atm_ex(ctrl_addr, cbuf, step_addr, sbuf, ca->atm_ctrl, ca->atm_step, allow_skew, out))
             return 1;
         if (rej && rej_cap) {
-            snprintf(rej, rej_cap, "atm(mode=%u,amt=%d,s30=%d,s38=%d,f80=%x)",
+            snprintf(rej, rej_cap, "atm(mode=%u,amt=%d,s30=%d,s38=%d,f80=%x,s20=%x)",
                      cash_rd_u32(cbuf, 0x64), cash_rd_i32(cbuf, 0x68),
                      cash_rd_i32(sbuf, 0x30), cash_rd_i32(sbuf, 0x38),
-                     cash_rd_u32(cbuf, 0x80));
+                     cash_rd_u32(cbuf, 0x80), cash_rd_u32(sbuf, 0x20));
         }
         return 0;
     }
@@ -748,8 +748,10 @@ int main(void) {
 
         int is_active = 0;
         int miss_count = 0;
+        int32_t session_min = 0;
         int32_t session_max = 0;
         int awaiting_verify = 0;
+        int verify_dir = 0;
         int32_t expected_target = 0;
         uint64_t last_pulse_done_ms = 0;
         int pulse_was_busy = 0;
@@ -778,8 +780,10 @@ int main(void) {
                     active_scr = found;
                     is_active = 1;
                     miss_count = 0;
+                    session_min = found.min_val;
                     session_max = found.max_val;
                     awaiting_verify = 0;
+                    verify_dir = 0;
                     expected_target = 0;
                     last_pulse_done_ms = 0;
                     pulse_was_busy = 0;
@@ -814,6 +818,10 @@ int main(void) {
             }
             miss_count = 0;
 
+            if (!live.can_dec && live.amount > session_min)
+                session_min = live.amount;
+            if (!live.can_inc && live.amount < session_max)
+                session_max = live.amount;
             if (live.max_val > 0 && live.max_val < session_max)
                 session_max = live.max_val;
 
@@ -834,13 +842,21 @@ int main(void) {
             pulse_was_busy = pulse_busy;
 
             if (!pulse_busy && awaiting_verify && (t - last_pulse_done_ms >= 25ULL)) {
-                if (expected_target > live.amount &&
+                if (verify_dir > 0 &&
+                    expected_target > live.amount &&
                     live.amount < expected_target - live.base_unit &&
-                    live.amount >= live.min_val) {
+                    live.amount >= session_min) {
                     session_max = live.amount;
                     L("guard: clamped session max to %d (expected %d)", (int)session_max, (int)expected_target);
+                } else if (verify_dir < 0 &&
+                           expected_target < live.amount &&
+                           live.amount > expected_target + live.base_unit &&
+                           live.amount <= session_max) {
+                    session_min = live.amount;
+                    L("guard: clamped session min to %d (expected %d)", (int)session_min, (int)expected_target);
                 }
                 awaiting_verify = 0;
+                verify_dir = 0;
             }
 
             int can_fire = !pulse_busy && (last_pulse_done_ms == 0 || t - last_pulse_done_ms >= 20ULL);
@@ -855,24 +871,24 @@ int main(void) {
 
             if (tier != 0) {
                 int32_t delta = cash_step_for_tier(&cfg, live.kind == SCREEN_BUCKME, tier);
-                int32_t target = 0, pre = 0;
-                int need_write = 0;
-                uint32_t dir_btn = 0;
-                int32_t max_lim = (session_max >= live.min_val) ? session_max : live.max_val;
+                if (!((delta < 0 && !live.can_dec) || (delta > 0 && !live.can_inc))) {
+                    int32_t target = 0, pre = 0;
+                    int need_write = 0;
+                    uint32_t dir_btn = 0;
+                    int32_t min_lim = (session_min >= live.min_val) ? session_min : live.min_val;
+                    int32_t max_lim = (session_max >= min_lim) ? session_max : live.max_val;
 
-                if (cash_calc_nudge(live.amount, delta, live.min_val, max_lim, live.base_unit,
-                                    &target, &pre, &need_write, &dir_btn)) {
-                    if (!need_write || (wr(live.amt_addr1, &pre, 4) && wr(live.amt_addr2, &pre, 4))) {
-                        ctrl.inject_btn = dir_btn;
-                        ctrl.pulse_req++;
-                        if (wr(CASH_GAME_BASE + CASH_CTRL_RVA + offsetof(struct cash_ctrl, inject_btn),
-                               &ctrl.inject_btn, 8)) {
-                            pulse_was_busy = 1;
-                            if (delta > 0) {
+                    if (cash_calc_nudge(live.amount, delta, min_lim, max_lim, live.base_unit,
+                                        &target, &pre, &need_write, &dir_btn)) {
+                        if (!need_write || (wr(live.amt_addr1, &pre, 4) && wr(live.amt_addr2, &pre, 4))) {
+                            ctrl.inject_btn = dir_btn;
+                            ctrl.pulse_req++;
+                            if (wr(CASH_GAME_BASE + CASH_CTRL_RVA + offsetof(struct cash_ctrl, inject_btn),
+                                   &ctrl.inject_btn, 8)) {
+                                pulse_was_busy = 1;
                                 awaiting_verify = 1;
                                 expected_target = target;
-                            } else {
-                                awaiting_verify = 0;
+                                verify_dir = (delta > 0) ? 1 : -1;
                             }
                         }
                     }

@@ -45,6 +45,8 @@ enum cash_screen_kind {
 struct cash_screen {
     enum cash_screen_kind kind;
     int      atm_mode;      /* 1 = Withdraw, 2 = Deposit */
+    int      can_dec;       /* non-zero if decrement arrow is active */
+    int      can_inc;       /* non-zero if increment arrow is active */
     uint64_t ctrl_addr;
     uint64_t step_addr;
     uint64_t amt_addr1;
@@ -97,7 +99,12 @@ static inline int cash_parse_atm_ex(uint64_t ctrl_addr, const unsigned char *ctr
     if (cash_rd_u64(step_buf, 0x00) != cls_atm_step) return 0;
     if (cash_rd_u64(ctrl_buf, 0x48) != step_addr)    return 0;
     if ((cash_rd_u32(ctrl_buf, 0x80) & 0x0101u) != 0x0101u) return 0;
-    if ((cash_rd_u32(step_buf, 0x20) & 0x00010100u) != 0x00010100u) return 0;
+
+    uint32_t s20 = cash_rd_u32(step_buf, 0x20);
+    if ((s20 & 0x01u) != 0x01u) return 0;
+    if ((s20 & 0x00010100u) == 0u) return 0;
+    int can_dec = (s20 & 0x00000100u) != 0u;
+    int can_inc = (s20 & 0x00010000u) != 0u;
 
     uint32_t mode = cash_rd_u32(ctrl_buf, 0x64);
     int32_t amt1  = cash_rd_i32(ctrl_buf, 0x68);
@@ -119,18 +126,23 @@ static inline int cash_parse_atm_ex(uint64_t ctrl_addr, const unsigned char *ctr
     if (diff > (allow_skew ? 1 : 0)) return 0;
 
     int32_t max_v = cash_rd_i32(ctrl_buf, 0x70);
-    if (max_v < amt1 || max_v > CASH_MAX_VALID_AMT)
+    if (!can_inc) {
+        max_v = amt1;
+    } else if (max_v < amt1 || max_v > CASH_MAX_VALID_AMT) {
         max_v = amt1 > 0 ? amt1 : CASH_MAX_VALID_AMT;
+    }
 
     memset(out, 0, sizeof *out);
     out->kind      = SCREEN_ATM;
     out->atm_mode  = (int)mode;
+    out->can_dec   = can_dec;
+    out->can_inc   = can_inc;
     out->ctrl_addr = ctrl_addr;
     out->step_addr = step_addr;
     out->amt_addr1 = ctrl_addr + 0x68ULL;
     out->amt_addr2 = step_addr + (uint64_t)step_off;
     out->amount    = amt1;
-    out->min_val   = 0;
+    out->min_val   = !can_dec ? amt1 : 0;
     out->max_val   = max_v;
     out->base_unit = 1;
     return 1;
@@ -184,6 +196,8 @@ static inline int cash_parse_buckme_ex(uint64_t ctrl_addr, const unsigned char *
     memset(out, 0, sizeof *out);
     out->kind      = SCREEN_BUCKME;
     out->atm_mode  = 0;
+    out->can_dec   = 1;
+    out->can_inc   = 1;
     out->ctrl_addr = ctrl_addr;
     out->step_addr = step_addr;
     out->amt_addr1 = ctrl_addr + 0x1CCULL;

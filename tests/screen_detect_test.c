@@ -51,18 +51,42 @@ int main(void) {
     assert(cash_parse_atm_ex(atm_ctrl_addr, atm_ctrl, atm_step_addr, atm_step,
                              cls_atm_ctrl, cls_atm_step, 1, &scr) == 1);
 
-    /* Exact live ATM Deposit snapshot (mode=2, amount=712, pocket max=1000, step+0x38=712) */
+    /* Exact live ATM Deposit snapshot at max (mode=2, amount=1000, step+0x38=1000, step+0x20=0x00000101) */
     wr_u32(atm_ctrl, 0x64, 2u);
-    wr_u32(atm_ctrl, 0x68, 712u);
+    wr_u32(atm_ctrl, 0x68, 1000u);
     wr_u32(atm_ctrl, 0x70, 1000u);
+    wr_u32(atm_step, 0x20, 0x00000101u);
     wr_u32(atm_step, 0x30, 0u);
-    wr_u32(atm_step, 0x38, 712u);
+    wr_u32(atm_step, 0x38, 1000u);
     assert(cash_parse_atm(atm_ctrl_addr, atm_ctrl, atm_step_addr, atm_step,
                           cls_atm_ctrl, cls_atm_step, &scr) == 1);
     assert(scr.kind == SCREEN_ATM && scr.atm_mode == 2);
-    assert(scr.amount == 712 && scr.max_val == 1000 && scr.base_unit == 1);
+    assert(scr.amount == 1000 && scr.can_dec == 1 && scr.can_inc == 0);
+    assert(scr.min_val == 0 && scr.max_val == 1000 && scr.base_unit == 1);
     assert(scr.amt_addr1 == atm_ctrl_addr + 0x68ULL);
     assert(scr.amt_addr2 == atm_step_addr + 0x38ULL);
+
+    /* ATM Withdraw at minimum (mode=1, amount=10, step+0x30=10, step+0x20=0x00010001) */
+    wr_u32(atm_ctrl, 0x64, 1u);
+    wr_u32(atm_ctrl, 0x68, 10u);
+    wr_u32(atm_ctrl, 0x70, 92713u);
+    wr_u32(atm_step, 0x20, 0x00010001u);
+    wr_u32(atm_step, 0x30, 10u);
+    wr_u32(atm_step, 0x38, 0u);
+    assert(cash_parse_atm(atm_ctrl_addr, atm_ctrl, atm_step_addr, atm_step,
+                          cls_atm_ctrl, cls_atm_step, &scr) == 1);
+    assert(scr.kind == SCREEN_ATM && scr.atm_mode == 1);
+    assert(scr.amount == 10 && scr.can_dec == 0 && scr.can_inc == 1);
+    assert(scr.min_val == 10 && scr.max_val == 92713);
+
+    /* Inactive step+0x20 flags reject match */
+    wr_u32(atm_step, 0x20, 0x00000001u);
+    assert(cash_parse_atm(atm_ctrl_addr, atm_ctrl, atm_step_addr, atm_step,
+                          cls_atm_ctrl, cls_atm_step, &scr) == 0);
+    wr_u32(atm_step, 0x20, 0x00000000u);
+    assert(cash_parse_atm(atm_ctrl_addr, atm_ctrl, atm_step_addr, atm_step,
+                          cls_atm_ctrl, cls_atm_step, &scr) == 0);
+    wr_u32(atm_step, 0x20, 0x00010101u);
 
     /* Inactive ATM flag rejects match */
     wr_u32(atm_ctrl, 0x80, 0x0000u);
