@@ -154,9 +154,11 @@ static inline void cash_repeater_reset(struct cash_repeater *r) {
 }
 
 /* Decodes raw buttons + analog L2/R2 into a single signed tier (-3..+3), or 0 if idle,
-   opposing buttons cancel within a tier, or multiple tiers are held simultaneously. */
-static inline int cash_repeater_decode(struct cash_repeater *r, const struct cash_cfg *cfg,
-                                       uint32_t raw_buttons, uint8_t raw_l2, uint8_t raw_r2) {
+   opposing buttons cancel within a tier, or multiple tiers are held simultaneously.
+   When med_use_ud != 0 (Jason's Stash), D-Pad Down/Up drive medium steps (-2/+2) and L1/R1 are ignored. */
+static inline int cash_repeater_decode_ex(struct cash_repeater *r, const struct cash_cfg *cfg,
+                                          uint32_t raw_buttons, uint8_t raw_l2, uint8_t raw_r2,
+                                          int med_use_ud) {
     if (!r || !cfg) return 0;
 
     if (r->l2_latched) {
@@ -173,8 +175,8 @@ static inline int cash_repeater_decode(struct cash_repeater *r, const struct cas
 
     int fine_l  = (raw_buttons & BTN_LEFT)  != 0;
     int fine_r  = (raw_buttons & BTN_RIGHT) != 0;
-    int med_l   = (raw_buttons & BTN_L1)    != 0;
-    int med_r   = (raw_buttons & BTN_R1)    != 0;
+    int med_l   = med_use_ud ? ((raw_buttons & BTN_DOWN) != 0) : ((raw_buttons & BTN_L1) != 0);
+    int med_r   = med_use_ud ? ((raw_buttons & BTN_UP)   != 0) : ((raw_buttons & BTN_R1) != 0);
     int large_l = r->l2_latched;
     int large_r = r->r2_latched;
 
@@ -191,12 +193,17 @@ static inline int cash_repeater_decode(struct cash_repeater *r, const struct cas
     return dir;
 }
 
+static inline int cash_repeater_decode(struct cash_repeater *r, const struct cash_cfg *cfg,
+                                       uint32_t raw_buttons, uint8_t raw_l2, uint8_t raw_r2) {
+    return cash_repeater_decode_ex(r, cfg, raw_buttons, raw_l2, raw_r2, 0);
+}
+
 /* Advances the linear hold repeater. Returns non-zero signed tier only on ticks that should step now. */
-static inline int cash_repeater_tick(struct cash_repeater *r, const struct cash_cfg *cfg,
-                                     uint32_t raw_buttons, uint8_t raw_l2, uint8_t raw_r2,
-                                     uint64_t now_ms) {
+static inline int cash_repeater_tick_ex(struct cash_repeater *r, const struct cash_cfg *cfg,
+                                        uint32_t raw_buttons, uint8_t raw_l2, uint8_t raw_r2,
+                                        uint64_t now_ms, int med_use_ud) {
     if (!r || !cfg) return 0;
-    int dir = cash_repeater_decode(r, cfg, raw_buttons, raw_l2, raw_r2);
+    int dir = cash_repeater_decode_ex(r, cfg, raw_buttons, raw_l2, raw_r2, med_use_ud);
 
     if (dir == 0) {
         r->active_dir = 0;
@@ -220,6 +227,12 @@ static inline int cash_repeater_tick(struct cash_repeater *r, const struct cash_
     }
 
     return 0;
+}
+
+static inline int cash_repeater_tick(struct cash_repeater *r, const struct cash_cfg *cfg,
+                                     uint32_t raw_buttons, uint8_t raw_l2, uint8_t raw_r2,
+                                     uint64_t now_ms) {
+    return cash_repeater_tick_ex(r, cfg, raw_buttons, raw_l2, raw_r2, now_ms, 0);
 }
 
 static inline int32_t cash_step_for_tier(const struct cash_cfg *cfg, int is_buckme, int tier) {

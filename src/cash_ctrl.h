@@ -17,6 +17,7 @@
 #define BTN_L1            0x0400u
 #define BTN_R1            0x0800u
 #define BTN_MASK_DEFAULT  (BTN_LEFT | BTN_RIGHT | BTN_L1 | BTN_R1 | BTN_L2 | BTN_R2)
+#define BTN_MASK_STASH    (BTN_LEFT | BTN_RIGHT | BTN_UP | BTN_DOWN | BTN_L2 | BTN_R2)
 
 /* Shared 128-byte IPC block in unused game .bss, shared between pad_hook.S and the daemon. */
 struct cash_ctrl {

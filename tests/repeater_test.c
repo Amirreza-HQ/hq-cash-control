@@ -82,6 +82,16 @@ int main(void) {
 
     assert(cash_calc_nudge(100, -100, 100, 66400, 100, &target, &pre, &need_wr, &btn) == 0);
 
+    /* Jason's Stash mode (med_use_ud=1): D-Pad Up/Down drive medium (+/-2), L1/R1 ignored */
+    cash_repeater_reset(&r);
+    assert(cash_repeater_tick_ex(&r, &cfg, BTN_L1, 0, 0, 3000, 1) == 0);
+    assert(cash_repeater_tick_ex(&r, &cfg, BTN_R1, 0, 0, 3010, 1) == 0);
+    assert(cash_repeater_tick_ex(&r, &cfg, BTN_UP, 0, 0, 3020, 1) == 2);
+    assert(cash_repeater_tick_ex(&r, &cfg, BTN_UP, 0, 0, 3340, 1) == 2);
+    assert(cash_repeater_tick_ex(&r, &cfg, BTN_DOWN, 0, 0, 3350, 1) == -2);
+    assert(cash_repeater_tick_ex(&r, &cfg, BTN_UP | BTN_DOWN, 0, 0, 3360, 1) == 0);
+    assert(cash_repeater_tick_ex(&r, &cfg, 0, 150, 0, 3370, 1) == -3);
+
     printf("repeater ok\n");
     return 0;
 }

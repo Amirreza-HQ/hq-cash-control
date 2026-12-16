@@ -34,12 +34,20 @@
 #define ATM_STEP_READ_LEN     0x50u
 #define BM_CTRL_READ_LEN      0x240u
 #define BM_STEP_READ_LEN      0x40u
+#define WORLD_MOD_SIZE        0x1050000ULL
+#define WORLD_MOD_META_OFF    0x103E610ULL
+#define CLS_OFF_STASH         0xA9F0E8ULL
+#define HASH1_STASH           0x367BE565DA30BBEFULL
+#define HASH2_STASH           0x000018138DA0BFC8ULL
+#define STASH_TAIL_OFF        0x830u
+#define STASH_TAIL_LEN        0x90u
 #define CASH_MAX_VALID_AMT    100000000
 
 enum cash_screen_kind {
     SCREEN_NONE   = 0,
     SCREEN_ATM    = 1,
-    SCREEN_BUCKME = 2
+    SCREEN_BUCKME = 2,
+    SCREEN_STASH  = 3
 };
 
 struct cash_screen {
@@ -217,4 +225,37 @@ static inline int cash_parse_buckme(uint64_t ctrl_addr, const unsigned char *ctr
                                     struct cash_screen *out) {
     return cash_parse_buckme_ex(ctrl_addr, ctrl_buf, step_addr, step_buf,
                                 cls_bm_ctrl, cls_bm_step, 0, out);
+}
+
+static inline int cash_parse_stash(uint64_t stash_addr, uint64_t cls_word,
+                                   const unsigned char *tail_buf, uint64_t cls_stash,
+                                   struct cash_screen *out) {
+    if (!stash_addr || !tail_buf || !cls_stash || !out)
+        return 0;
+
+    if (cls_word != cls_stash)                     return 0;
+    if (cash_rd_u32(tail_buf, 0x08u) != 6u)        return 0; /* +0x838 == 6 when open (3 on close) */
+    if (cash_rd_u32(tail_buf, 0x20u) != 0x00010001u) return 0; /* +0x850 active instance guard */
+    if (cash_rd_u32(tail_buf, 0x78u) != 1u)        return 0; /* +0x8A8 == 1 while picker active */
+
+    uint32_t bstate = cash_rd_u32(tail_buf, 0x60u); /* +0x890: 0=min, 1=max, 2=mid */
+    int32_t  amt    = cash_rd_i32(tail_buf, 0x64u); /* +0x894: current picker amount */
+    if (bstate > 2u || amt < 0 || amt > CASH_MAX_VALID_AMT)
+        return 0;
+
+    memset(out, 0, sizeof *out);
+    out->kind       = SCREEN_STASH;
+    out->atm_mode   = 0;
+    out->can_dec    = (bstate != 0u);
+    out->can_inc    = (bstate != 1u);
+    out->ctrl_addr  = stash_addr;
+    out->step_addr  = 0;
+    out->amt_addr1  = stash_addr + 0x894ULL;
+    out->amt_addr2  = 0;
+    out->accel_addr = 0;
+    out->amount     = amt;
+    out->min_val    = (amt < 1) ? amt : 1;
+    out->max_val    = CASH_MAX_VALID_AMT;
+    out->base_unit  = 1;
+    return 1;
 }

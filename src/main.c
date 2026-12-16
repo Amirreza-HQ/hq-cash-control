@@ -148,7 +148,9 @@ static void *http_thread(void *arg) {
         st = g_stat;
         pthread_mutex_unlock(&g_stat_mx);
 
-        const char *sname = st.screen == SCREEN_ATM ? "ATM" : st.screen == SCREEN_BUCKME ? "BuckMe" : "idle";
+        const char *sname = st.screen == SCREEN_ATM ? "ATM"
+                          : st.screen == SCREEN_BUCKME ? "BuckMe"
+                          : st.screen == SCREEN_STASH ? "Stash" : "idle";
         const char *rstr  = st.last_reject[0] ? st.last_reject : "none";
         int off = snprintf(body, sizeof body,
             "HTTP/1.0 200 OK\r\n"
@@ -305,11 +307,12 @@ static void load_or_create_cfg(struct cash_cfg *cfg, time_t *seen_mtime, int for
       (int)cfg->hold_delay_ms, (int)cfg->repeat_ms, (int)cfg->lock_lstick);
 }
 
-static void set_ctrl_active(int active, uint8_t mask_lstick) {
+static void set_ctrl_active(int active, uint32_t mask_buttons, uint8_t mask_lstick) {
     struct cash_ctrl c;
     if (!rd(CASH_GAME_BASE + CASH_CTRL_RVA, &c, sizeof c) || c.magic != CASH_MAGIC)
         return;
     c.active         = active ? 1u : 0u;
+    c.mask_buttons   = mask_buttons ? mask_buttons : BTN_MASK_DEFAULT;
     c.mask_lstick    = mask_lstick ? 1u : 0u;
     c.raw_buttons    = 0u;
     c.raw_l2         = 0u;
@@ -409,7 +412,7 @@ static int install_pad_hook(const struct cash_cfg *cfg) {
             L("hook: reattached existing cave at 0x%llx (orig_pad=0x%llx)",
               (unsigned long long)(CASH_GAME_BASE + (uint64_t)ctrl.cave_rva),
               (unsigned long long)ctrl.orig_pad);
-            set_ctrl_active(0, (uint8_t)cfg->lock_lstick);
+            set_ctrl_active(0, BTN_MASK_DEFAULT, (uint8_t)cfg->lock_lstick);
             return 1;
         }
         if (ctrl.orig_pad != 0) {
@@ -482,6 +485,7 @@ struct class_addrs {
     uint64_t atm_step;
     uint64_t bm_ctrl;
     uint64_t bm_step;
+    uint64_t stash_ctrl;
 };
 
 static int check_class_hash(uint64_t addr, uint64_t h1, uint64_t h2) {
@@ -543,13 +547,10 @@ static int resolve_classes(struct class_addrs *out, int log_diag) {
         out->vm_size < 0x100000ULL || out->vm_size > 0x4000000ULL)
         out->vm_size = VM_HEAP_DEFAULT_SIZE;
 
-    if (check_4_classes(BC_MOD_DEFAULT_BASE, out)) {
-        L("vm: heap=0x%llx (0x%llx bytes), fast class path ready",
-          (unsigned long long)out->vm_heap, (unsigned long long)out->vm_size);
-        return 1;
-    }
+    int ui_ok = check_4_classes(BC_MOD_DEFAULT_BASE, out);
+    uint64_t ui_mod = ui_ok ? BC_MOD_DEFAULT_BASE : 0;
 
-    /* Deduplicated 16 KiB page scan across vm_heap to locate ASLR bytecode module base. */
+    /* Deduplicated 16 KiB page scan across vm_heap to locate ASLR UI + Stash bytecode modules. */
     static unsigned char page[16384u];
     static uint64_t seen_p[2048];
     uint64_t seen_cand[32];
@@ -558,12 +559,12 @@ static int resolve_classes(struct class_addrs *out, int log_diag) {
     memset(seen_cand, 0, sizeof seen_cand);
 
     uint64_t pages_ok = 0, uniq_p = 0, sample_p = 0, sample_meta = 0;
-    for (uint64_t off = 0; off < out->vm_size; off += sizeof page) {
+    for (uint64_t off = 0; off < out->vm_size && !(ui_ok && out->stash_ctrl); off += sizeof page) {
         size_t todo = (size_t)((out->vm_size - off < sizeof page) ? (out->vm_size - off) : sizeof page);
         if (!rd(out->vm_heap + off, page, todo)) continue;
         pages_ok++;
 
-        for (size_t i = 0; i + 8 <= todo; i += 8) {
+        for (size_t i = 0; i + 8 <= todo && !(ui_ok && out->stash_ctrl); i += 8) {
             uint64_t p = cash_rd_u64(page, i);
             if (p < 0x080000000000ULL || p >= 0x090000000000ULL || (p & 7ULL) != 0)
                 continue;
@@ -581,27 +582,42 @@ static int resolve_classes(struct class_addrs *out, int log_diag) {
 
             uint64_t hdr[6];
             if (!rd(p, hdr, sizeof hdr)) continue;
+            if (!out->stash_ctrl && hdr[2] == HASH1_STASH && hdr[3] == HASH2_STASH)
+                out->stash_ctrl = p;
+
             uint64_t meta = hdr[5];
             if (!sample_meta && meta) sample_meta = meta;
-            if (meta <= p || meta - p >= BC_MOD_SIZE) continue;
-
-            uint64_t cand = meta - BC_MOD_META_OFF;
-            if ((cand & 0xFFFFULL) != 0) continue;
-
-            int cand_seen = 0;
-            for (int k = 0; k < n_cand; k++) {
-                if (seen_cand[k] == cand) { cand_seen = 1; break; }
+            if (!out->stash_ctrl && meta > p && meta - p < WORLD_MOD_SIZE) {
+                uint64_t wc = meta - WORLD_MOD_META_OFF;
+                if ((wc & 0xFFFFULL) == 0 &&
+                    check_class_hash(wc + CLS_OFF_STASH, HASH1_STASH, HASH2_STASH)) {
+                    out->stash_ctrl = wc + CLS_OFF_STASH;
+                }
             }
-            if (cand_seen) continue;
-            if (n_cand < 32) seen_cand[n_cand++] = cand;
-
-            if (check_4_classes(cand, out) || scan_mod_chunks(cand, out)) {
-                L("vm: resolved classes @ 0x%llx (heap=0x%llx pages=%llu uniq=%llu)",
-                  (unsigned long long)cand, (unsigned long long)out->vm_heap,
-                  (unsigned long long)pages_ok, (unsigned long long)uniq_p);
-                return 1;
+            if (!ui_ok && meta > p && meta - p < BC_MOD_SIZE) {
+                uint64_t cand = meta - BC_MOD_META_OFF;
+                if ((cand & 0xFFFFULL) == 0) {
+                    int cand_seen = 0;
+                    for (int k = 0; k < n_cand; k++) {
+                        if (seen_cand[k] == cand) { cand_seen = 1; break; }
+                    }
+                    if (!cand_seen) {
+                        if (n_cand < 32) seen_cand[n_cand++] = cand;
+                        if (check_4_classes(cand, out) || scan_mod_chunks(cand, out)) {
+                            ui_ok = 1;
+                            ui_mod = cand;
+                        }
+                    }
+                }
             }
         }
+    }
+
+    if (ui_ok) {
+        L("vm: resolved classes @ 0x%llx (stash=0x%llx heap=0x%llx pages=%llu uniq=%llu)",
+          (unsigned long long)ui_mod, (unsigned long long)out->stash_ctrl,
+          (unsigned long long)out->vm_heap, (unsigned long long)pages_ok, (unsigned long long)uniq_p);
+        return 1;
     }
 
     if (log_diag) {
@@ -646,6 +662,19 @@ static int try_read_screen_at(const struct class_addrs *ca, enum cash_screen_kin
         }
         return 0;
     }
+    if (kind == SCREEN_STASH) {
+        uint64_t cls_word = 0;
+        if (!rd(ctrl_addr, &cls_word, 8)) return 0;
+        if (!rd(ctrl_addr + STASH_TAIL_OFF, cbuf, STASH_TAIL_LEN)) return 0;
+        if (cash_parse_stash(ctrl_addr, cls_word, cbuf, ca->stash_ctrl, out))
+            return 1;
+        if (rej && rej_cap) {
+            snprintf(rej, rej_cap, "stash(s838=%u,s8a8=%u,s890=%u,amt=%d)",
+                     cash_rd_u32(cbuf, 0x08u), cash_rd_u32(cbuf, 0x78u),
+                     cash_rd_u32(cbuf, 0x60u), cash_rd_i32(cbuf, 0x64u));
+        }
+        return 0;
+    }
     return 0;
 }
 
@@ -655,7 +684,8 @@ static int scan_for_screen(const struct class_addrs *ca, struct cash_screen *out
     uint64_t atm_c[8];
     uint64_t bm_c[16];
     uint64_t bm_s[16];
-    int n_atmc = 0, n_bmc = 0, n_bms = 0;
+    uint64_t stash_c[8];
+    int n_atmc = 0, n_bmc = 0, n_bms = 0, n_stashc = 0;
 
     if (rej && rej_cap) rej[0] = 0;
 
@@ -671,6 +701,8 @@ static int scan_for_screen(const struct class_addrs *ca, struct cash_screen *out
                 if (n_bmc < 16) bm_c[n_bmc++] = addr;
             } else if (v == ca->bm_step) {
                 if (n_bms < 16) bm_s[n_bms++] = addr;
+            } else if (ca->stash_ctrl && v == ca->stash_ctrl) {
+                if (n_stashc < 8) stash_c[n_stashc++] = addr;
             }
         }
     }
@@ -685,8 +717,12 @@ static int scan_for_screen(const struct class_addrs *ca, struct cash_screen *out
                 return 1;
         }
     }
-    if (rej && rej_cap && !rej[0] && (n_atmc || n_bmc || n_bms)) {
-        snprintf(rej, rej_cap, "seen(atmc=%d,bmc=%d,bms=%d)", n_atmc, n_bmc, n_bms);
+    for (int i = n_stashc - 1; i >= 0; i--) {
+        if (try_read_screen_at(ca, SCREEN_STASH, stash_c[i], 0, 0, out, rej, rej_cap))
+            return 1;
+    }
+    if (rej && rej_cap && !rej[0] && (n_atmc || n_bmc || n_bms || n_stashc)) {
+        snprintf(rej, rej_cap, "seen(atmc=%d,bmc=%d,bms=%d,stash=%d)", n_atmc, n_bmc, n_bms, n_stashc);
     }
     return 0;
 }
@@ -709,7 +745,7 @@ int main(void) {
     time_t cfg_mtime = 0;
     load_or_create_cfg(&cfg, &cfg_mtime, 1);
     if (cfg.startup_notify)
-        ps5_notice("HQ Cash Control " CASH_VERSION, "ATM & BuckMe linear controls ready");
+        ps5_notice("HQ Cash Control " CASH_VERSION, "ATM, BuckMe & Stash linear controls ready");
 
     for (;;) {
         if (poll_stop_request()) break;
@@ -765,7 +801,7 @@ int main(void) {
 
         for (;;) {
             if (poll_stop_request()) {
-                set_ctrl_active(0, (uint8_t)cfg.lock_lstick);
+                set_ctrl_active(0, BTN_MASK_DEFAULT, (uint8_t)cfg.lock_lstick);
                 goto exit_clean;
             }
 
@@ -785,7 +821,8 @@ int main(void) {
                     health_ticks = 0;
                     uint64_t cur_heap = 0;
                     int heap_ok = rd(CASH_GAME_BASE + VM_HEAP_PTR_RVA, &cur_heap, 8) && cur_heap == ca.vm_heap;
-                    int cls_ok  = check_class_hash(ca.atm_ctrl, HASH1_ATM_CTRL, HASH2_ATM_CTRL);
+                    int cls_ok  = check_class_hash(ca.atm_ctrl, HASH1_ATM_CTRL, HASH2_ATM_CTRL) &&
+                                  (!ca.stash_ctrl || check_class_hash(ca.stash_ctrl, HASH1_STASH, HASH2_STASH));
                     if (!heap_ok || !cls_ok) {
                         L("vm: module/heap moved (save load/reload); re-resolving...");
                         struct class_addrs fresh;
@@ -809,11 +846,14 @@ int main(void) {
                     last_pulse_done_ms = 0;
                     pulse_was_busy = 0;
                     cash_repeater_reset(&rep);
-                    set_ctrl_active(1, (uint8_t)cfg.lock_lstick);
+                    set_ctrl_active(1, found.kind == SCREEN_STASH ? BTN_MASK_STASH : BTN_MASK_DEFAULT,
+                                    (uint8_t)cfg.lock_lstick);
                     if (have_ctrl)
                         update_status((int)g_pid, 1, (int)found.kind, mv_l, mv_a, st_c.total_calls, st_c.total_pulses, "none");
                     L("screen: %s opened (amt=%d, range=%d..%d, base=%d)",
-                      found.kind == SCREEN_BUCKME ? "BuckMe" : (found.atm_mode == 2 ? "ATM Deposit" : "ATM Withdraw"),
+                      found.kind == SCREEN_BUCKME ? "BuckMe"
+                      : found.kind == SCREEN_STASH ? "Jason's Stash"
+                      : (found.atm_mode == 2 ? "ATM Deposit" : "ATM Withdraw"),
                       (int)found.amount, (int)found.min_val, (int)found.max_val, (int)found.base_unit);
                 } else {
                     if (have_ctrl)
@@ -829,12 +869,14 @@ int main(void) {
                     usleep(4000);
                     continue;
                 }
-                set_ctrl_active(0, (uint8_t)cfg.lock_lstick);
+                set_ctrl_active(0, BTN_MASK_DEFAULT, (uint8_t)cfg.lock_lstick);
                 is_active = 0;
                 miss_count = 0;
                 health_ticks = 8;
                 cash_repeater_reset(&rep);
-                L("screen: %s closed", active_scr.kind == SCREEN_ATM ? "ATM" : "BuckMe");
+                L("screen: %s closed",
+                  active_scr.kind == SCREEN_ATM ? "ATM"
+                  : active_scr.kind == SCREEN_BUCKME ? "BuckMe" : "Jason's Stash");
                 usleep(80000);
                 continue;
             }
@@ -856,14 +898,15 @@ int main(void) {
             }
             pulse_was_busy = pulse_busy;
 
+            int is_stash = (live.kind == SCREEN_STASH);
             int can_fire = !pulse_busy && (last_pulse_done_ms == 0 || t - last_pulse_done_ms >= 35ULL);
             int tier = 0;
             if (can_fire) {
-                tier = cash_repeater_tick(&rep, &cfg, ctrl.raw_buttons, ctrl.raw_l2, ctrl.raw_r2, t);
+                tier = cash_repeater_tick_ex(&rep, &cfg, ctrl.raw_buttons, ctrl.raw_l2, ctrl.raw_r2, t, is_stash);
             } else if (ctrl.raw_buttons == 0 &&
                        (int)ctrl.raw_l2 < cfg.trigger_release &&
                        (int)ctrl.raw_r2 < cfg.trigger_release) {
-                (void)cash_repeater_tick(&rep, &cfg, 0, 0, 0, t);
+                (void)cash_repeater_tick_ex(&rep, &cfg, 0, 0, 0, t, is_stash);
             }
 
             if (tier != 0) {
@@ -881,10 +924,12 @@ int main(void) {
                         if (need_write) {
                             write_ok = 0;
                             for (int attempt = 0; attempt < 5; attempt++) {
-                                if (!wr(live.amt_addr1, &pre, 4) || !wr(live.amt_addr2, &pre, 4))
+                                if (!wr(live.amt_addr1, &pre, 4) ||
+                                    (live.amt_addr2 && !wr(live.amt_addr2, &pre, 4)))
                                     break;
-                                int32_t v1 = -1, v2 = -1;
-                                if (rd(live.amt_addr1, &v1, 4) && rd(live.amt_addr2, &v2, 4) &&
+                                int32_t v1 = -1, v2 = pre;
+                                if (rd(live.amt_addr1, &v1, 4) &&
+                                    (!live.amt_addr2 || rd(live.amt_addr2, &v2, 4)) &&
                                     v1 == pre && v2 == pre) {
                                     if (attempt > 0)
                                         L("sync: pre=%d stabilized on try %d", (int)pre, attempt + 1);
