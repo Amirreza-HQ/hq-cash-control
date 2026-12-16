@@ -26,7 +26,7 @@ build/ps5/pad_hook.o: src/cave/pad_hook.S
 $(PS5_CAVE_H): build/ps5/pad_hook.o tools/gen_cave.py
 	$(PYTHON) tools/gen_cave.py $< $@
 
-$(TARGET): src/main.c src/klock.c src/klock.h src/version.h src/cash_ctrl.h src/cave_find.h src/repeater.h src/screen_detect.h $(PS5_CAVE_H)
+$(TARGET): src/main.c src/klock.c src/klock.h src/version.h src/cash_ctrl.h src/cave_find.h src/repeater.h src/screen_detect.h src/prompts.h $(PS5_CAVE_H)
 	$(CC) $(CFLAGS) -Isrc -Ibuild/ps5 -o $@ src/main.c src/klock.c -lkernel_sys -lpthread -lkernel
 
 T := build/test
@@ -44,6 +44,9 @@ $(T)/repeater: tests/repeater_test.c src/repeater.h src/cash_ctrl.h | $(T)
 $(T)/screen_detect: tests/screen_detect_test.c src/screen_detect.h | $(T)
 	$(HOSTCC) $(HOSTCFLAGS) -Isrc -o $@ $<
 
+$(T)/prompts: tests/prompts_test.c src/prompts.h src/repeater.h src/screen_detect.h src/cash_ctrl.h | $(T)
+	$(HOSTCC) $(HOSTCFLAGS) -Isrc -o $@ $<
+
 $(T)/cave_find: tests/cave_find_test.c src/cave_find.h | $(T)
 	$(HOSTCC) $(HOSTCFLAGS) -Isrc -o $@ $<
 
@@ -53,9 +56,10 @@ $(T)/pad_hook: tests/pad_hook_test.c src/cash_ctrl.h src/cave_find.h $(TST_CAVE_
 $(T):
 	mkdir -p $@
 
-test: $(T)/repeater $(T)/screen_detect $(T)/cave_find $(T)/pad_hook
+test: $(T)/repeater $(T)/screen_detect $(T)/prompts $(T)/cave_find $(T)/pad_hook
 	./$(T)/repeater
 	./$(T)/screen_detect
+	./$(T)/prompts
 	./$(T)/cave_find
 	./$(T)/pad_hook
 

@@ -19,6 +19,7 @@ struct cash_cfg {
     int32_t trigger_release;
     int32_t lock_lstick;
     int32_t startup_notify;
+    int32_t show_prompts;
 };
 
 struct cash_repeater {
@@ -47,6 +48,7 @@ static inline void cash_cfg_defaults(struct cash_cfg *cfg) {
     cfg->trigger_release = 60;
     cfg->lock_lstick     = 1;
     cfg->startup_notify  = 1;
+    cfg->show_prompts    = 1;
 }
 
 static inline void cash_cfg_clamp(struct cash_cfg *cfg) {
@@ -63,6 +65,7 @@ static inline void cash_cfg_clamp(struct cash_cfg *cfg) {
     cfg->trigger_release = cash_clamp_i32(cfg->trigger_release, 5, cfg->trigger_press - 1);
     cfg->lock_lstick     = cfg->lock_lstick ? 1 : 0;
     cfg->startup_notify  = cfg->startup_notify ? 1 : 0;
+    cfg->show_prompts    = cfg->show_prompts ? 1 : 0;
 }
 
 static inline void cash_cfg_parse(struct cash_cfg *cfg, const char *text) {
@@ -104,6 +107,7 @@ static inline void cash_cfg_parse(struct cash_cfg *cfg, const char *text) {
                 else if (strcmp(k, "trigger_release") == 0) cfg->trigger_release = (int32_t)val;
                 else if (strcmp(k, "lock_lstick") == 0)     cfg->lock_lstick = (int32_t)val;
                 else if (strcmp(k, "startup_notify") == 0)  cfg->startup_notify = (int32_t)val;
+                else if (strcmp(k, "show_prompts") == 0)    cfg->show_prompts = (int32_t)val;
             }
         }
         if (!eol) break;
@@ -140,12 +144,15 @@ static inline int cash_cfg_format(char *buf, size_t cap, const struct cash_cfg *
         "lock_lstick=%d\n"
         "\n"
         "# Show a PS5 popup once when HQ Cash Control starts (1=yes, 0=no)\n"
-        "startup_notify=%d\n",
+        "startup_notify=%d\n"
+        "\n"
+        "# Show native on-screen button prompts on ATM/BuckMe/Stash (1=yes, 0=no)\n"
+        "show_prompts=%d\n",
         (int)cfg->atm_fine, (int)cfg->atm_med, (int)cfg->atm_large,
         (int)cfg->buckme_fine, (int)cfg->buckme_med, (int)cfg->buckme_large,
         (int)cfg->hold_delay_ms, (int)cfg->repeat_ms,
         (int)cfg->trigger_press, (int)cfg->trigger_release,
-        (int)cfg->lock_lstick, (int)cfg->startup_notify);
+        (int)cfg->lock_lstick, (int)cfg->startup_notify, (int)cfg->show_prompts);
 }
 
 static inline void cash_repeater_reset(struct cash_repeater *r) {

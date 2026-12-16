@@ -24,6 +24,7 @@
 #include "cave_find.h"
 #include "repeater.h"
 #include "screen_detect.h"
+#include "prompts.h"
 #include "klock.h"
 #include "pad_hook_cave.h"
 
@@ -270,7 +271,7 @@ static pid_t find_game_pid(int *mvfg_loader_out, int *mvfg_auto_out) {
     return pid;
 }
 
-static void load_or_create_cfg(struct cash_cfg *cfg, time_t *seen_mtime, int force_log) {
+static int load_or_create_cfg(struct cash_cfg *cfg, time_t *seen_mtime, int force_log) {
     struct stat st;
     if (stat(CASH_CONF, &st) != 0) {
         cash_cfg_defaults(cfg);
@@ -286,10 +287,10 @@ static void load_or_create_cfg(struct cash_cfg *cfg, time_t *seen_mtime, int for
         }
         *seen_mtime = (stat(CASH_CONF, &st) == 0) ? st.st_mtime : 0;
         L("cfg: created default %s", CASH_CONF);
-        return;
+        return 1;
     }
 
-    if (!force_log && st.st_mtime == *seen_mtime) return;
+    if (!force_log && st.st_mtime == *seen_mtime) return 0;
     *seen_mtime = st.st_mtime;
 
     char buf[2048];
@@ -301,10 +302,141 @@ static void load_or_create_cfg(struct cash_cfg *cfg, time_t *seen_mtime, int for
         fclose(f);
     }
     cash_cfg_parse(cfg, buf);
-    L("cfg: atm=%d/%d/%d buckme=%d/%d/%d hold=%dms repeat=%dms lstick=%d",
+    L("cfg: atm=%d/%d/%d buckme=%d/%d/%d hold=%dms repeat=%dms lstick=%d prompts=%d",
       (int)cfg->atm_fine, (int)cfg->atm_med, (int)cfg->atm_large,
       (int)cfg->buckme_fine, (int)cfg->buckme_med, (int)cfg->buckme_large,
-      (int)cfg->hold_delay_ms, (int)cfg->repeat_ms, (int)cfg->lock_lstick);
+      (int)cfg->hold_delay_ms, (int)cfg->repeat_ms, (int)cfg->lock_lstick, (int)cfg->show_prompts);
+    return 1;
+}
+
+struct prompt_slot {
+    uint64_t    obj_addr;
+    uint64_t    buf_rva;
+    size_t      buf_cap;
+    const char *expect_prefix;
+    uint64_t    orig_str;
+    int         ready;
+    int         patched;
+};
+
+enum {
+    PSLOT_ATM_W = 0,
+    PSLOT_ATM_D,
+    PSLOT_STASH_W,
+    PSLOT_STASH_D,
+    PSLOT_ADJ_1,
+    PSLOT_ADJ_2,
+    PSLOT_COUNT
+};
+
+struct prompt_mgr {
+    struct prompt_slot slots[PSLOT_COUNT];
+    int                bank_ok;
+};
+
+static void prompt_write_slot(struct prompt_slot *s, const char *text) {
+    if (!s->ready || !text || !text[0]) return;
+    size_t n = strlen(text);
+    if (n >= s->buf_cap) n = s->buf_cap - 1;
+    char tmp[256];
+    if (n >= sizeof tmp) n = sizeof tmp - 1;
+    memcpy(tmp, text, n);
+    tmp[n] = 0;
+    uint64_t dst = CASH_GAME_BASE + s->buf_rva;
+    if (wr(dst, tmp, n + 1) && wr(s->obj_addr + 8ULL, &dst, 8))
+        s->patched = 1;
+}
+
+static void prompt_restore_slot(struct prompt_slot *s) {
+    if (!s->ready || !s->patched || s->orig_str == 0) return;
+    if (wr(s->obj_addr + 8ULL, &s->orig_str, 8))
+        s->patched = 0;
+}
+
+static void prompts_init(struct prompt_mgr *pm) {
+    memset(pm, 0, sizeof *pm);
+    pm->slots[PSLOT_ATM_W]   = (struct prompt_slot){ GXT_OBJ_ATM_WITHDRAW,   CASH_PROMPT_ATM_W_RVA,   CASH_PROMPT_ATM_W_CAP,   "Choose how much", 0, 0, 0 };
+    pm->slots[PSLOT_ATM_D]   = (struct prompt_slot){ GXT_OBJ_ATM_DEPOSIT,    CASH_PROMPT_ATM_D_RVA,   CASH_PROMPT_ATM_D_CAP,   "Choose how much", 0, 0, 0 };
+    pm->slots[PSLOT_STASH_W] = (struct prompt_slot){ GXT_OBJ_STASH_WITHDRAW, CASH_PROMPT_STASH_W_RVA, CASH_PROMPT_STASH_W_CAP, "Withdraw",        0, 0, 0 };
+    pm->slots[PSLOT_STASH_D] = (struct prompt_slot){ GXT_OBJ_STASH_DEPOSIT,  CASH_PROMPT_STASH_D_RVA, CASH_PROMPT_STASH_D_CAP, "Deposit",         0, 0, 0 };
+    pm->slots[PSLOT_ADJ_1]   = (struct prompt_slot){ GXT_OBJ_ADJUST_1,       CASH_PROMPT_ADJ_RVA,     CASH_PROMPT_ADJ_CAP,     "Adjust",          0, 0, 0 };
+    pm->slots[PSLOT_ADJ_2]   = (struct prompt_slot){ GXT_OBJ_ADJUST_2,       CASH_PROMPT_ADJ_RVA,     CASH_PROMPT_ADJ_CAP,     "Adjust",          0, 0, 0 };
+
+    uint64_t vt = 0;
+    if (!rd(GXT_BANK_BASE, &vt, 8) || vt != GXT_BANK_VTABLE) {
+        L("prompts: gxt bank not found (vt=0x%llx); prompts disabled", (unsigned long long)vt);
+        return;
+    }
+    pm->bank_ok = 1;
+
+    int stat_ok = 0, adj_ok = 0;
+    for (int i = 0; i < PSLOT_COUNT; i++) {
+        struct prompt_slot *s = &pm->slots[i];
+        uint64_t pair[2] = { 0, 0 };
+        if (!rd(s->obj_addr, pair, sizeof pair) || pair[0] != GXT_TXT_CLASS || pair[1] == 0)
+            continue;
+        if (pair[1] == CASH_GAME_BASE + s->buf_rva) {
+            /* Left pointing to our buffer from a prior crashed session: keep ready, leave orig_str=0. */
+            s->ready    = 1;
+            s->patched  = 1;
+            s->orig_str = 0;
+        } else {
+            char cur[48];
+            memset(cur, 0, sizeof cur);
+            size_t plen = strlen(s->expect_prefix);
+            if (!rd(pair[1], cur, sizeof cur - 1) || strncmp(cur, s->expect_prefix, plen) != 0)
+                continue;
+            s->orig_str = pair[1];
+            s->ready    = 1;
+            s->patched  = 0;
+        }
+        if (i < PSLOT_ADJ_1) stat_ok++;
+        else adj_ok++;
+    }
+    L("prompts: ready (static=%d/4 adjust=%d/2)", stat_ok, adj_ok);
+}
+
+static void prompts_apply_static(struct prompt_mgr *pm, const struct cash_cfg *cfg) {
+    if (!pm->bank_ok) return;
+    if (!cfg->show_prompts) {
+        for (int i = 0; i < PSLOT_ADJ_1; i++)
+            prompt_restore_slot(&pm->slots[i]);
+        return;
+    }
+    char buf[256];
+    if (cash_prompt_atm_subtitle(buf, sizeof buf, 0, cfg) > 0)
+        prompt_write_slot(&pm->slots[PSLOT_ATM_W], buf);
+    if (cash_prompt_atm_subtitle(buf, sizeof buf, 1, cfg) > 0)
+        prompt_write_slot(&pm->slots[PSLOT_ATM_D], buf);
+    if (cash_prompt_stash_action(buf, sizeof buf, 0, cfg) > 0)
+        prompt_write_slot(&pm->slots[PSLOT_STASH_W], buf);
+    if (cash_prompt_stash_action(buf, sizeof buf, 1, cfg) > 0)
+        prompt_write_slot(&pm->slots[PSLOT_STASH_D], buf);
+}
+
+static void prompts_set_adjust(struct prompt_mgr *pm, enum cash_screen_kind kind, const struct cash_cfg *cfg) {
+    if (!pm->bank_ok) return;
+    if (kind == SCREEN_NONE || !cfg->show_prompts) {
+        prompt_restore_slot(&pm->slots[PSLOT_ADJ_1]);
+        prompt_restore_slot(&pm->slots[PSLOT_ADJ_2]);
+        return;
+    }
+    char buf[CASH_PROMPT_ADJ_CAP];
+    if (cash_prompt_adjust(buf, sizeof buf, kind, cfg) <= 0) return;
+
+    uint64_t dst = CASH_GAME_BASE + CASH_PROMPT_ADJ_RVA;
+    if (!wr(dst, buf, strlen(buf) + 1)) return;
+    for (int i = PSLOT_ADJ_1; i <= PSLOT_ADJ_2; i++) {
+        struct prompt_slot *s = &pm->slots[i];
+        if (s->ready && wr(s->obj_addr + 8ULL, &dst, 8))
+            s->patched = 1;
+    }
+}
+
+static void prompts_restore_all(struct prompt_mgr *pm) {
+    if (!pm->bank_ok) return;
+    for (int i = 0; i < PSLOT_COUNT; i++)
+        prompt_restore_slot(&pm->slots[i]);
 }
 
 static void set_ctrl_active(int active, uint32_t mask_buttons, uint8_t mask_lstick) {
@@ -796,6 +928,10 @@ int main(void) {
             continue;
         }
 
+        struct prompt_mgr pm;
+        prompts_init(&pm);
+        prompts_apply_static(&pm, &cfg);
+
         struct cash_screen active_scr;
         memset(&active_scr, 0, sizeof active_scr);
         struct cash_repeater rep;
@@ -809,6 +945,7 @@ int main(void) {
 
         for (;;) {
             if (poll_stop_request()) {
+                prompts_restore_all(&pm);
                 set_ctrl_active(0, BTN_MASK_DEFAULT, (uint8_t)cfg.lock_lstick);
                 goto exit_clean;
             }
@@ -820,7 +957,8 @@ int main(void) {
                     g_pid = -1;
                     break;
                 }
-                load_or_create_cfg(&cfg, &cfg_mtime, 0);
+                if (load_or_create_cfg(&cfg, &cfg_mtime, 0))
+                    prompts_apply_static(&pm, &cfg);
 
                 struct cash_ctrl st_c;
                 int have_ctrl = rd(CASH_GAME_BASE + CASH_CTRL_RVA, &st_c, sizeof st_c) && st_c.magic == CASH_MAGIC;
@@ -856,6 +994,7 @@ int main(void) {
                     cash_repeater_reset(&rep);
                     set_ctrl_active(1, found.kind == SCREEN_STASH ? BTN_MASK_STASH : BTN_MASK_DEFAULT,
                                     (uint8_t)cfg.lock_lstick);
+                    prompts_set_adjust(&pm, found.kind, &cfg);
                     if (have_ctrl)
                         update_status((int)g_pid, 1, (int)found.kind, mv_l, mv_a, st_c.total_calls, st_c.total_pulses, "none");
                     L("screen: %s opened (amt=%d, range=%d..%d, base=%d)",
@@ -877,6 +1016,7 @@ int main(void) {
                     usleep(4000);
                     continue;
                 }
+                prompts_set_adjust(&pm, SCREEN_NONE, &cfg);
                 set_ctrl_active(0, BTN_MASK_DEFAULT, (uint8_t)cfg.lock_lstick);
                 is_active = 0;
                 miss_count = 0;

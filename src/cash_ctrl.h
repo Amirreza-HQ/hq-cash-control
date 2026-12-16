@@ -5,6 +5,16 @@
 
 #define CASH_GAME_BASE    0x400000ULL
 #define CASH_CTRL_RVA     0xE7C5C00ULL   /* 128B in verified-zero gap between fm_bridge (0xE7C5800) & mvfg reg_shared (0xE7C6000) */
+#define CASH_PROMPT_ATM_W_RVA    0xE7C5C80ULL
+#define CASH_PROMPT_ATM_W_CAP    224u
+#define CASH_PROMPT_ATM_D_RVA    0xE7C5D60ULL
+#define CASH_PROMPT_ATM_D_CAP    224u
+#define CASH_PROMPT_STASH_W_RVA  0xE7C5E40ULL
+#define CASH_PROMPT_STASH_W_CAP  144u
+#define CASH_PROMPT_STASH_D_RVA  0xE7C5ED0ULL
+#define CASH_PROMPT_STASH_D_CAP  144u
+#define CASH_PROMPT_ADJ_RVA      0xE7C5F60ULL
+#define CASH_PROMPT_ADJ_CAP      160u
 #define CASH_PAD_GOT_RVA  0xA3EA780ULL
 #define CASH_MAGIC        0x48534143u   /* "CASH" little-endian */
 
