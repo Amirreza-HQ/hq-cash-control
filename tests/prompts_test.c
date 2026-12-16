@@ -40,18 +40,18 @@ int main(void) {
     assert(strstr(buf, "Choose how much you would like to deposit~n~") == buf);
     assert(strstr(buf, "+/-$1,000") != NULL);
 
-    /* Jason's Stash stacked rows above ~COLOR_WHITE~Min~s~ and ~COLOR_GREY~Min~s~ */
+    /* Jason's Stash single-line hint before ~COLOR_WHITE~Min~s~ and ~COLOR_GREY~Min~s~ (no ~n~) */
     int sw = cash_prompt_stash_min(buf, sizeof buf, 0, &cfg);
     assert(sw > 0 && (size_t)sw < CASH_PROMPT_CAP);
-    assert(strstr(buf, "+/-$1,000 ~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~~n~") == buf);
-    assert(strstr(buf, "+/-$100 ~INPUT_FRONTEND_UP~~INPUT_FRONTEND_DOWN~~n~") != NULL);
-    assert(strstr(buf, "+/-$1 ~INPUT_FRONTEND_LEFT~~INPUT_FRONTEND_RIGHT~~n~~COLOR_WHITE~Min~s~") != NULL);
+    assert(strstr(buf, "~n~") == NULL);
+    assert(strcmp(buf, "+/-$1,000 ~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~  |  +/-$100 ~INPUT_FRONTEND_UP~~INPUT_FRONTEND_DOWN~  |  ~COLOR_WHITE~Min~s~") == 0);
 
     int sg = cash_prompt_stash_min(buf, sizeof buf, 1, &cfg);
     assert(sg > 0 && (size_t)sg < CASH_PROMPT_CAP);
+    assert(strstr(buf, "~n~") == NULL);
     assert(strstr(buf, "~COLOR_GREY~Min~s~") != NULL);
 
-    /* BuckMe phone-screen stacked rows under all 4 Family Savings Goal templates */
+    /* BuckMe phone-screen stacked rows under all 4 Family Savings Goal templates (ASCII badges, no ~INPUT_) */
     const char *tmpls[4] = {
         "Goal ~1$~K",
         "Goal ~1$~M",
@@ -62,9 +62,10 @@ int main(void) {
         int nb = cash_prompt_buckme_goal(buf, sizeof buf, tmpls[i], &cfg);
         assert(nb > 0 && (size_t)nb < CASH_PROMPT_CAP);
         assert(strncmp(buf, tmpls[i], strlen(tmpls[i])) == 0);
-        assert(strstr(buf, "~n~~n~~INPUT_FRONTEND_LEFT~~INPUT_FRONTEND_RIGHT~ +/-$100~n~") != NULL);
-        assert(strstr(buf, "~INPUT_GAME_MENU_TAB_LEFT~~INPUT_GAME_MENU_TAB_RIGHT~ +/-$1,000~n~") != NULL);
-        assert(strstr(buf, "~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~ +/-$10,000") != NULL);
+        assert(strstr(buf, "~INPUT_") == NULL);
+        assert(strstr(buf, "~n~~n~[D-Pad]  +/-$100~n~") != NULL);
+        assert(strstr(buf, "[L1/R1]  +/-$1,000~n~") != NULL);
+        assert(strstr(buf, "[L2/R2]  +/-$10,000") != NULL);
     }
 
     /* Custom large step sizes still stay within CASH_PROMPT_CAP */

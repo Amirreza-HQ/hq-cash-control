@@ -63,19 +63,18 @@ static inline int cash_prompt_atm_subtitle(char *out, size_t cap, int is_deposit
         is_deposit ? "deposit" : "withdraw", f, m, l);
 }
 
-/* Stacks 3 clean right-aligned step hint rows directly above Jason's Stash "Min" button prompt. */
+/* Keeps Jason's Stash top instruction row single-line (~n~ is clipped in this bar) right next to Min/Max. */
 static inline int cash_prompt_stash_min(char *out, size_t cap, int is_grey, const struct cash_cfg *cfg) {
     if (!out || cap == 0 || !cfg) return 0;
-    char f[24], m[24], l[24];
-    cash_fmt_usd(f, sizeof f, cfg->atm_fine);
+    char m[24], l[24];
     cash_fmt_usd(m, sizeof m, cfg->atm_med);
     cash_fmt_usd(l, sizeof l, cfg->atm_large);
     return snprintf(out, cap,
-        "+/-%s " TOK_L2_R2 "~n~+/-%s " TOK_DPAD_UD "~n~+/-%s " TOK_DPAD_LR "~n~%s",
-        l, m, f, is_grey ? "~COLOR_GREY~Min~s~" : "~COLOR_WHITE~Min~s~");
+        "+/-%s " TOK_L2_R2 "  |  +/-%s " TOK_DPAD_UD "  |  %s",
+        l, m, is_grey ? "~COLOR_GREY~Min~s~" : "~COLOR_WHITE~Min~s~");
 }
 
-/* Displays BuckMe transfer controls cleanly in the empty space beneath Family Savings "Goal ...". */
+/* Displays BuckMe transfer controls on the phone screen using crisp ASCII key badges (phone strips ~INPUT_~ tokens). */
 static inline int cash_prompt_buckme_goal(char *out, size_t cap, const char *goal_tmpl, const struct cash_cfg *cfg) {
     if (!out || cap == 0 || !goal_tmpl || !cfg) return 0;
     char f[24], m[24], l[24];
@@ -84,8 +83,8 @@ static inline int cash_prompt_buckme_goal(char *out, size_t cap, const char *goa
     cash_fmt_usd(l, sizeof l, cfg->buckme_large);
     return snprintf(out, cap,
         "%s~n~~n~"
-        TOK_DPAD_LR " +/-%s~n~"
-        TOK_L1_R1 " +/-%s~n~"
-        TOK_L2_R2 " +/-%s",
+        "[D-Pad]  +/-%s~n~"
+        "[L1/R1]  +/-%s~n~"
+        "[L2/R2]  +/-%s",
         goal_tmpl, f, m, l);
 }
