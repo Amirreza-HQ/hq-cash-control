@@ -759,15 +759,8 @@ int main(void) {
 
         int is_active = 0;
         int miss_count = 0;
-        int32_t session_min = 0;
-        int32_t session_max = 0;
         uint64_t last_pulse_done_ms = 0;
         int pulse_was_busy = 0;
-        int mon_active = 0;
-        int32_t mon_cur = 0;
-        int32_t mon_delta = 0;
-        int32_t mon_pre = 0;
-        int32_t mon_target = 0;
 
         for (;;) {
             if (poll_stop_request()) {
@@ -793,11 +786,8 @@ int main(void) {
                     active_scr = found;
                     is_active = 1;
                     miss_count = 0;
-                    session_min = found.min_val;
-                    session_max = found.max_val;
                     last_pulse_done_ms = 0;
                     pulse_was_busy = 0;
-                    mon_active = 0;
                     cash_repeater_reset(&rep);
                     set_ctrl_active(1, (uint8_t)cfg.lock_lstick);
                     if (have_ctrl)
@@ -822,7 +812,6 @@ int main(void) {
                 set_ctrl_active(0, (uint8_t)cfg.lock_lstick);
                 is_active = 0;
                 miss_count = 0;
-                mon_active = 0;
                 cash_repeater_reset(&rep);
                 L("screen: %s closed", active_scr.kind == SCREEN_ATM ? "ATM" : "BuckMe");
                 usleep(80000);
@@ -830,25 +819,10 @@ int main(void) {
             }
             miss_count = 0;
 
-            if (!live.can_dec) {
-                session_min = live.amount;
-            } else if (session_min >= live.amount) {
-                session_min = live.min_val;
-            }
-            if (!live.can_inc) {
-                session_max = live.amount;
-            } else if (session_max <= live.amount) {
-                session_max = live.max_val;
-            }
-            if (live.max_val > 0 && live.max_val < session_max && !live.can_inc) {
-                session_max = live.max_val;
-            }
-
             struct cash_ctrl ctrl;
             if (!rd(CASH_GAME_BASE + CASH_CTRL_RVA, &ctrl, sizeof ctrl) || ctrl.magic != CASH_MAGIC) {
                 is_active = 0;
                 miss_count = 0;
-                mon_active = 0;
                 continue;
             }
             update_status((int)g_pid, 1, (int)live.kind, g_mvfg_loader, g_mvfg_auto,
@@ -860,18 +834,6 @@ int main(void) {
                 last_pulse_done_ms = t;
             }
             pulse_was_busy = pulse_busy;
-
-            if (!pulse_busy && mon_active && last_pulse_done_ms > 0 && (t - last_pulse_done_ms >= 90ULL)) {
-                mon_active = 0;
-                if (live.amount != mon_target) {
-                    uint32_t s20_24[2] = { 0, 0 };
-                    if (live.kind == SCREEN_ATM)
-                        (void)rd(live.step_addr + 0x20ULL, s20_24, sizeof s20_24);
-                    L("diag: cur=%d delta=%d pre=%d target=%d got=%d s20=%x s24=%x",
-                      (int)mon_cur, (int)mon_delta, (int)mon_pre, (int)mon_target,
-                      (int)live.amount, s20_24[0], s20_24[1]);
-                }
-            }
 
             int can_fire = !pulse_busy && (last_pulse_done_ms == 0 || t - last_pulse_done_ms >= 35ULL);
             int tier = 0;
@@ -889,10 +851,7 @@ int main(void) {
                     int32_t target = 0, pre = 0;
                     int need_write = 0;
                     uint32_t dir_btn = 0;
-                    int32_t min_lim = (session_min >= live.min_val) ? session_min : live.min_val;
-                    int32_t max_lim = (session_max >= min_lim) ? session_max : live.max_val;
-
-                    if (cash_calc_nudge(live.amount, delta, min_lim, max_lim, live.base_unit,
+                    if (cash_calc_nudge(live.amount, delta, live.min_val, live.max_val, live.base_unit,
                                         &target, &pre, &need_write, &dir_btn)) {
                         int32_t zero_acc = 0;
                         if (live.accel_addr)
@@ -922,15 +881,6 @@ int main(void) {
                             if (wr(CASH_GAME_BASE + CASH_CTRL_RVA + offsetof(struct cash_ctrl, inject_btn),
                                    &ctrl.inject_btn, 8)) {
                                 pulse_was_busy = 1;
-                                if (need_write) {
-                                    mon_active = 1;
-                                    mon_cur    = live.amount;
-                                    mon_delta  = delta;
-                                    mon_pre    = pre;
-                                    mon_target = target;
-                                } else {
-                                    mon_active = 0;
-                                }
                             }
                         }
                     }

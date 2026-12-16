@@ -90,6 +90,24 @@ int main(void) {
     assert(scr.amount == 10 && scr.can_dec == 0 && scr.can_inc == 1);
     assert(scr.min_val == 10 && scr.max_val == 92713);
 
+    /* Stale can_inc=0 or can_dec=0 during pre-write transition must NOT corrupt min/max bounds */
+    wr_u32(atm_ctrl, 0x64, 2u);
+    wr_u32(atm_ctrl, 0x68, 11u);
+    wr_u32(atm_ctrl, 0x70, 1000u);
+    wr_u32(atm_step, 0x20, 0x00000101u);
+    wr_u32(atm_step, 0x30, 0u);
+    wr_u32(atm_step, 0x38, 11u);
+    assert(cash_parse_atm(atm_ctrl_addr, atm_ctrl, atm_step_addr, atm_step,
+                          cls_atm_ctrl, cls_atm_step, &scr) == 1);
+    assert(scr.min_val == 10 && scr.max_val == 1000);
+
+    wr_u32(atm_ctrl, 0x68, 999u);
+    wr_u32(atm_step, 0x20, 0x00010001u);
+    wr_u32(atm_step, 0x38, 999u);
+    assert(cash_parse_atm(atm_ctrl_addr, atm_ctrl, atm_step_addr, atm_step,
+                          cls_atm_ctrl, cls_atm_step, &scr) == 1);
+    assert(scr.min_val == 10 && scr.max_val == 1000);
+
     /* Inactive step+0x20 flags reject match */
     wr_u32(atm_step, 0x20, 0x00000001u);
     assert(cash_parse_atm(atm_ctrl_addr, atm_ctrl, atm_step_addr, atm_step,

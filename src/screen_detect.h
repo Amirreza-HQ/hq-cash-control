@@ -127,11 +127,8 @@ static inline int cash_parse_atm_ex(uint64_t ctrl_addr, const unsigned char *ctr
     if (diff > (allow_skew ? 1 : 0)) return 0;
 
     int32_t max_v = cash_rd_i32(ctrl_buf, 0x70);
-    if (!can_inc) {
-        max_v = amt1;
-    } else if (max_v < amt1 || max_v > CASH_MAX_VALID_AMT) {
+    if (max_v < amt1 || max_v > CASH_MAX_VALID_AMT)
         max_v = amt1 > 0 ? amt1 : CASH_MAX_VALID_AMT;
-    }
 
     memset(out, 0, sizeof *out);
     out->kind      = SCREEN_ATM;
@@ -144,7 +141,7 @@ static inline int cash_parse_atm_ex(uint64_t ctrl_addr, const unsigned char *ctr
     out->amt_addr2 = step_addr + (uint64_t)step_off;
     out->amount    = amt1;
     int32_t min_v  = (max_v >= 10) ? 10 : 0;
-    if (!can_dec) min_v = amt1;
+    if (amt1 < min_v) min_v = amt1;
     out->min_val   = min_v;
     out->max_val   = max_v;
     out->base_unit = 1;
