@@ -29,65 +29,66 @@ int main(void) {
 
     /* ATM Withdraw & Deposit subtitles */
     int nw = cash_prompt_atm_subtitle(buf, sizeof buf, 0, &cfg);
-    assert(nw > 0 && (size_t)nw < CASH_PROMPT_ATM_W_CAP);
+    assert(nw > 0 && (size_t)nw < CASH_PROMPT_CAP);
     assert(strstr(buf, "Choose how much you would like to withdraw~n~") == buf);
     assert(strstr(buf, "~INPUT_FRONTEND_LEFT~~INPUT_FRONTEND_RIGHT~ +/-$1") != NULL);
     assert(strstr(buf, "~INPUT_GAME_MENU_TAB_LEFT~~INPUT_GAME_MENU_TAB_RIGHT~ +/-$100") != NULL);
     assert(strstr(buf, "~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~ +/-$1,000") != NULL);
 
     int nd = cash_prompt_atm_subtitle(buf, sizeof buf, 1, &cfg);
-    assert(nd > 0 && (size_t)nd < CASH_PROMPT_ATM_D_CAP);
+    assert(nd > 0 && (size_t)nd < CASH_PROMPT_CAP);
     assert(strstr(buf, "Choose how much you would like to deposit~n~") == buf);
     assert(strstr(buf, "+/-$1,000") != NULL);
 
-    /* Custom step size check */
+    /* Jason's Stash stacked rows above ~COLOR_WHITE~Min~s~ and ~COLOR_GREY~Min~s~ */
+    int sw = cash_prompt_stash_min(buf, sizeof buf, 0, &cfg);
+    assert(sw > 0 && (size_t)sw < CASH_PROMPT_CAP);
+    assert(strstr(buf, "+/-$1,000 ~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~~n~") == buf);
+    assert(strstr(buf, "+/-$100 ~INPUT_FRONTEND_UP~~INPUT_FRONTEND_DOWN~~n~") != NULL);
+    assert(strstr(buf, "+/-$1 ~INPUT_FRONTEND_LEFT~~INPUT_FRONTEND_RIGHT~~n~~COLOR_WHITE~Min~s~") != NULL);
+
+    int sg = cash_prompt_stash_min(buf, sizeof buf, 1, &cfg);
+    assert(sg > 0 && (size_t)sg < CASH_PROMPT_CAP);
+    assert(strstr(buf, "~COLOR_GREY~Min~s~") != NULL);
+
+    /* BuckMe phone-screen stacked rows under all 4 Family Savings Goal templates */
+    const char *tmpls[4] = {
+        "Goal ~1$~K",
+        "Goal ~1$~M",
+        "Goal ~1$~.~2~M",
+        "All goals reached!"
+    };
+    for (int i = 0; i < 4; i++) {
+        int nb = cash_prompt_buckme_goal(buf, sizeof buf, tmpls[i], &cfg);
+        assert(nb > 0 && (size_t)nb < CASH_PROMPT_CAP);
+        assert(strncmp(buf, tmpls[i], strlen(tmpls[i])) == 0);
+        assert(strstr(buf, "~n~~n~~INPUT_FRONTEND_LEFT~~INPUT_FRONTEND_RIGHT~ +/-$100~n~") != NULL);
+        assert(strstr(buf, "~INPUT_GAME_MENU_TAB_LEFT~~INPUT_GAME_MENU_TAB_RIGHT~ +/-$1,000~n~") != NULL);
+        assert(strstr(buf, "~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~ +/-$10,000") != NULL);
+    }
+
+    /* Custom large step sizes still stay within CASH_PROMPT_CAP */
     cfg.atm_fine = 5;
     cfg.atm_med = 250;
-    cfg.atm_large = 5000;
-    nw = cash_prompt_atm_subtitle(buf, sizeof buf, 0, &cfg);
-    assert(nw > 0 && (size_t)nw < CASH_PROMPT_ATM_W_CAP);
-    assert(strstr(buf, "+/-$5") != NULL);
-    assert(strstr(buf, "+/-$250") != NULL);
-    assert(strstr(buf, "+/-$5,000") != NULL);
-    cash_cfg_defaults(&cfg);
+    cfg.atm_large = 50000;
+    cfg.buckme_fine = 500;
+    cfg.buckme_med = 5000;
+    cfg.buckme_large = 100000;
+    assert(cash_prompt_atm_subtitle(buf, sizeof buf, 0, &cfg) < (int)CASH_PROMPT_CAP);
+    assert(cash_prompt_stash_min(buf, sizeof buf, 0, &cfg) < (int)CASH_PROMPT_CAP);
+    assert(cash_prompt_buckme_goal(buf, sizeof buf, "Goal ~1$~.~2~M", &cfg) < (int)CASH_PROMPT_CAP);
 
-    /* Stash Withdraw & Deposit actions keep (~1$~) placeholder intact */
-    int sw = cash_prompt_stash_action(buf, sizeof buf, 0, &cfg);
-    assert(sw > 0 && (size_t)sw < CASH_PROMPT_STASH_W_CAP);
-    assert(strstr(buf, "Withdraw (~1$~)") == buf);
-    assert(strstr(buf, "~INPUT_FRONTEND_UP~~INPUT_FRONTEND_DOWN~ +/-$100") != NULL);
-    assert(strstr(buf, "~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~ +/-$1,000") != NULL);
-
-    int sd = cash_prompt_stash_action(buf, sizeof buf, 1, &cfg);
-    assert(sd > 0 && (size_t)sd < CASH_PROMPT_STASH_D_CAP);
-    assert(strstr(buf, "Deposit (~1$~)") == buf);
-    assert(strstr(buf, "~INPUT_FRONTEND_UP~~INPUT_FRONTEND_DOWN~ +/-$100") != NULL);
-    assert(strstr(buf, "~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~ +/-$1,000") != NULL);
-
-    /* Adjust button prompt across screens */
-    int na = cash_prompt_adjust(buf, sizeof buf, SCREEN_ATM, &cfg);
-    assert(na > 0 && (size_t)na < CASH_PROMPT_ADJ_CAP);
-    assert(strstr(buf, "~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~ +/-$1,000") != NULL);
-    assert(strstr(buf, "~INPUT_GAME_MENU_TAB_LEFT~~INPUT_GAME_MENU_TAB_RIGHT~ +/-$100") != NULL);
-    assert(strstr(buf, "+/-$1") != NULL);
-
-    int nb = cash_prompt_adjust(buf, sizeof buf, SCREEN_BUCKME, &cfg);
-    assert(nb > 0 && (size_t)nb < CASH_PROMPT_ADJ_CAP);
-    assert(strstr(buf, "~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~ +/-$10,000") != NULL);
-    assert(strstr(buf, "~INPUT_GAME_MENU_TAB_LEFT~~INPUT_GAME_MENU_TAB_RIGHT~ +/-$1,000") != NULL);
-    assert(strstr(buf, "+/-$100") != NULL);
-
-    int ns = cash_prompt_adjust(buf, sizeof buf, SCREEN_STASH, &cfg);
-    assert(ns > 0 && (size_t)ns < CASH_PROMPT_ADJ_CAP);
-    assert(strstr(buf, "~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~ +/-$1,000") != NULL);
-    assert(strstr(buf, "~INPUT_FRONTEND_UP~~INPUT_FRONTEND_DOWN~ +/-$100") != NULL);
-    assert(strstr(buf, "+/-$1") != NULL);
-
-    assert(cash_prompt_adjust(buf, sizeof buf, SCREEN_NONE, &cfg) == 0);
-    assert(buf[0] == 0);
-
-    /* Verify BSS prompt buffers stay strictly below MVFG's 0xE7C6000 */
-    assert(CASH_PROMPT_ADJ_RVA + CASH_PROMPT_ADJ_CAP <= 0xE7C6000ULL);
+    /* Verify BSS prompt buffers do not overlap mvfg_bridge, cash_ctrl, or MVFG VA_DATA */
+    assert(CASH_PROMPT_BM_K_RVA >= 0xE7C5880ULL);
+    assert(CASH_PROMPT_BM_K_RVA + CASH_PROMPT_CAP == CASH_PROMPT_BM_M_RVA);
+    assert(CASH_PROMPT_BM_M_RVA + CASH_PROMPT_CAP == CASH_PROMPT_BM_DM_RVA);
+    assert(CASH_PROMPT_BM_DM_RVA + CASH_PROMPT_CAP == CASH_PROMPT_BM_ALL_RVA);
+    assert(CASH_PROMPT_BM_ALL_RVA + CASH_PROMPT_CAP == CASH_CTRL_RVA);
+    assert(CASH_PROMPT_ATM_W_RVA == CASH_CTRL_RVA + 0x80ULL);
+    assert(CASH_PROMPT_ATM_W_RVA + CASH_PROMPT_CAP == CASH_PROMPT_ATM_D_RVA);
+    assert(CASH_PROMPT_ATM_D_RVA + CASH_PROMPT_CAP == CASH_PROMPT_STASH_MIN_W_RVA);
+    assert(CASH_PROMPT_STASH_MIN_W_RVA + CASH_PROMPT_CAP == CASH_PROMPT_STASH_MIN_G_RVA);
+    assert(CASH_PROMPT_STASH_MIN_G_RVA + CASH_PROMPT_CAP <= 0xE7C6000ULL);
 
     printf("prompts ok\n");
     return 0;

@@ -13,10 +13,12 @@
 
 #define GXT_OBJ_ATM_WITHDRAW  0x80616767180ULL  /* "Choose how much you would like to withdraw" */
 #define GXT_OBJ_ATM_DEPOSIT   0x806167144a0ULL  /* "Choose how much you would like to deposit" */
-#define GXT_OBJ_STASH_WITHDRAW 0x80616769f00ULL /* "Withdraw (~1$~)" */
-#define GXT_OBJ_STASH_DEPOSIT  0x8061679de90ULL /* "Deposit (~1$~)" */
-#define GXT_OBJ_ADJUST_1      0x8061671d660ULL  /* "Adjust" */
-#define GXT_OBJ_ADJUST_2      0x80616736970ULL  /* "Adjust" */
+#define GXT_OBJ_STASH_MIN_W   0x8061678df60ULL  /* "~COLOR_WHITE~Min~s~" */
+#define GXT_OBJ_STASH_MIN_G   0x806167932f0ULL  /* "~COLOR_GREY~Min~s~" */
+#define GXT_OBJ_BM_GOAL_K     0x8061674d130ULL  /* "Goal ~1$~K" */
+#define GXT_OBJ_BM_GOAL_M     0x8061678aad0ULL  /* "Goal ~1$~M" */
+#define GXT_OBJ_BM_GOAL_DM    0x80616775f00ULL  /* "Goal ~1$~.~2~M" */
+#define GXT_OBJ_BM_GOAL_ALL   0x80616728750ULL  /* "All goals reached!" */
 
 /* Native GTA VI DualSense button tokens verified in the GXT2 bank. */
 #define TOK_DPAD_LR  "~INPUT_FRONTEND_LEFT~~INPUT_FRONTEND_RIGHT~"
@@ -61,39 +63,29 @@ static inline int cash_prompt_atm_subtitle(char *out, size_t cap, int is_deposit
         is_deposit ? "deposit" : "withdraw", f, m, l);
 }
 
-static inline int cash_prompt_stash_action(char *out, size_t cap, int is_deposit, const struct cash_cfg *cfg) {
+/* Stacks 3 clean right-aligned step hint rows directly above Jason's Stash "Min" button prompt. */
+static inline int cash_prompt_stash_min(char *out, size_t cap, int is_grey, const struct cash_cfg *cfg) {
     if (!out || cap == 0 || !cfg) return 0;
-    char m[24], l[24];
-    cash_fmt_usd(m, sizeof m, cfg->atm_med);
-    cash_fmt_usd(l, sizeof l, cfg->atm_large);
-    return snprintf(out, cap,
-        "%s (~1$~)   " TOK_DPAD_UD " +/-%s   " TOK_L2_R2 " +/-%s",
-        is_deposit ? "Deposit" : "Withdraw", m, l);
-}
-
-static inline int cash_prompt_adjust(char *out, size_t cap, enum cash_screen_kind kind, const struct cash_cfg *cfg) {
-    if (!out || cap == 0) return 0;
-    if (!cfg || kind == SCREEN_NONE) {
-        out[0] = 0;
-        return 0;
-    }
-
     char f[24], m[24], l[24];
-    if (kind == SCREEN_BUCKME) {
-        cash_fmt_usd(f, sizeof f, cfg->buckme_fine);
-        cash_fmt_usd(m, sizeof m, cfg->buckme_med);
-        cash_fmt_usd(l, sizeof l, cfg->buckme_large);
-        return snprintf(out, cap,
-            TOK_L2_R2 " +/-%s   " TOK_L1_R1 " +/-%s   +/-%s", l, m, f);
-    }
-
     cash_fmt_usd(f, sizeof f, cfg->atm_fine);
     cash_fmt_usd(m, sizeof m, cfg->atm_med);
     cash_fmt_usd(l, sizeof l, cfg->atm_large);
-    if (kind == SCREEN_STASH) {
-        return snprintf(out, cap,
-            TOK_L2_R2 " +/-%s   " TOK_DPAD_UD " +/-%s   +/-%s", l, m, f);
-    }
     return snprintf(out, cap,
-        TOK_L2_R2 " +/-%s   " TOK_L1_R1 " +/-%s   +/-%s", l, m, f);
+        "+/-%s " TOK_L2_R2 "~n~+/-%s " TOK_DPAD_UD "~n~+/-%s " TOK_DPAD_LR "~n~%s",
+        l, m, f, is_grey ? "~COLOR_GREY~Min~s~" : "~COLOR_WHITE~Min~s~");
+}
+
+/* Displays BuckMe transfer controls cleanly in the empty space beneath Family Savings "Goal ...". */
+static inline int cash_prompt_buckme_goal(char *out, size_t cap, const char *goal_tmpl, const struct cash_cfg *cfg) {
+    if (!out || cap == 0 || !goal_tmpl || !cfg) return 0;
+    char f[24], m[24], l[24];
+    cash_fmt_usd(f, sizeof f, cfg->buckme_fine);
+    cash_fmt_usd(m, sizeof m, cfg->buckme_med);
+    cash_fmt_usd(l, sizeof l, cfg->buckme_large);
+    return snprintf(out, cap,
+        "%s~n~~n~"
+        TOK_DPAD_LR " +/-%s~n~"
+        TOK_L1_R1 " +/-%s~n~"
+        TOK_L2_R2 " +/-%s",
+        goal_tmpl, f, m, l);
 }
