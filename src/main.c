@@ -32,6 +32,7 @@ int sceKernelSendNotificationRequest(int device, void *req, size_t size, int blo
 static FILE *g_log = NULL;
 static pthread_mutex_t g_log_mx = PTHREAD_MUTEX_INITIALIZER;
 static int   g_lock_sock = -1;
+static volatile int g_http_srv = -1;
 static pid_t g_pid = -1;
 static int   g_mvfg_loader = 0;
 static int   g_mvfg_auto = 0;
@@ -117,14 +118,24 @@ static void *http_thread(void *arg) {
     sa.sin_family      = AF_INET;
     sa.sin_port        = htons(CASH_HTTP_PORT);
     sa.sin_addr.s_addr = htonl(INADDR_ANY);
-    if (bind(srv, (struct sockaddr *)&sa, sizeof sa) != 0 || listen(srv, 4) != 0) {
+    int bound = 0;
+    for (int i = 0; i < 20; i++) {
+        if (bind(srv, (struct sockaddr *)&sa, sizeof sa) == 0 && listen(srv, 4) == 0) {
+            bound = 1;
+            break;
+        }
+        usleep(150000);
+    }
+    if (!bound) {
         close(srv);
         return NULL;
     }
+    g_http_srv = srv;
 
     static char body[36u * 1024u];
     static char reqbuf[1024];
     for (;;) {
+        if (g_http_srv < 0) break;
         int cli = accept(srv, NULL, NULL);
         if (cli < 0) {
             usleep(100000);
@@ -750,9 +761,6 @@ int main(void) {
         int miss_count = 0;
         int32_t session_min = 0;
         int32_t session_max = 0;
-        int awaiting_verify = 0;
-        int verify_dir = 0;
-        int32_t expected_target = 0;
         uint64_t last_pulse_done_ms = 0;
         int pulse_was_busy = 0;
 
@@ -782,9 +790,6 @@ int main(void) {
                     miss_count = 0;
                     session_min = found.min_val;
                     session_max = found.max_val;
-                    awaiting_verify = 0;
-                    verify_dir = 0;
-                    expected_target = 0;
                     last_pulse_done_ms = 0;
                     pulse_was_busy = 0;
                     cash_repeater_reset(&rep);
@@ -818,12 +823,19 @@ int main(void) {
             }
             miss_count = 0;
 
-            if (!live.can_dec && live.amount > session_min)
+            if (!live.can_dec) {
                 session_min = live.amount;
-            if (!live.can_inc && live.amount < session_max)
+            } else if (session_min >= live.amount) {
+                session_min = live.min_val;
+            }
+            if (!live.can_inc) {
                 session_max = live.amount;
-            if (live.max_val > 0 && live.max_val < session_max)
+            } else if (session_max <= live.amount) {
                 session_max = live.max_val;
+            }
+            if (live.max_val > 0 && live.max_val < session_max && !live.can_inc) {
+                session_max = live.max_val;
+            }
 
             struct cash_ctrl ctrl;
             if (!rd(CASH_GAME_BASE + CASH_CTRL_RVA, &ctrl, sizeof ctrl) || ctrl.magic != CASH_MAGIC) {
@@ -841,25 +853,7 @@ int main(void) {
             }
             pulse_was_busy = pulse_busy;
 
-            if (!pulse_busy && awaiting_verify && (t - last_pulse_done_ms >= 25ULL)) {
-                if (verify_dir > 0 &&
-                    expected_target > live.amount &&
-                    live.amount < expected_target - live.base_unit &&
-                    live.amount >= session_min) {
-                    session_max = live.amount;
-                    L("guard: clamped session max to %d (expected %d)", (int)session_max, (int)expected_target);
-                } else if (verify_dir < 0 &&
-                           expected_target < live.amount &&
-                           live.amount > expected_target + live.base_unit &&
-                           live.amount <= session_max) {
-                    session_min = live.amount;
-                    L("guard: clamped session min to %d (expected %d)", (int)session_min, (int)expected_target);
-                }
-                awaiting_verify = 0;
-                verify_dir = 0;
-            }
-
-            int can_fire = !pulse_busy && (last_pulse_done_ms == 0 || t - last_pulse_done_ms >= 20ULL);
+            int can_fire = !pulse_busy && (last_pulse_done_ms == 0 || t - last_pulse_done_ms >= 35ULL);
             int tier = 0;
             if (can_fire) {
                 tier = cash_repeater_tick(&rep, &cfg, ctrl.raw_buttons, ctrl.raw_l2, ctrl.raw_r2, t);
@@ -886,9 +880,6 @@ int main(void) {
                             if (wr(CASH_GAME_BASE + CASH_CTRL_RVA + offsetof(struct cash_ctrl, inject_btn),
                                    &ctrl.inject_btn, 8)) {
                                 pulse_was_busy = 1;
-                                awaiting_verify = 1;
-                                expected_target = target;
-                                verify_dir = (delta > 0) ? 1 : -1;
                             }
                         }
                     }
@@ -903,6 +894,11 @@ exit_clean:
     pthread_mutex_lock(&g_log_mx);
     if (g_log) { fclose(g_log); g_log = NULL; }
     pthread_mutex_unlock(&g_log_mx);
+    if (g_http_srv >= 0) {
+        int s = g_http_srv;
+        g_http_srv = -1;
+        close(s);
+    }
     if (g_lock_sock >= 0) close(g_lock_sock);
     klock_hold();
     return 0;

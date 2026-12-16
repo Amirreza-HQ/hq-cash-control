@@ -1,6 +1,6 @@
 #pragma once
 
-#define CASH_VERSION    "0.1.4"
+#define CASH_VERSION    "0.1.5"
 #define CASH_DATA       "/data/hq-cash-control"
 #define CASH_CONF       CASH_DATA "/config.txt"
 #define CASH_LOG        CASH_DATA "/cash.log"
