@@ -40,7 +40,7 @@ int main(void) {
                           cls_atm_ctrl, cls_atm_step, &scr) == 1);
     assert(scr.kind == SCREEN_ATM && scr.atm_mode == 1);
     assert(scr.amount == 436);
-    assert(scr.min_val == 0 && scr.max_val == 92713 && scr.base_unit == 1);
+    assert(scr.min_val == 10 && scr.max_val == 92713 && scr.base_unit == 1 && scr.accel_addr == 0);
     assert(scr.amt_addr1 == atm_ctrl_addr + 0x68ULL);
     assert(scr.amt_addr2 == atm_step_addr + 0x30ULL);
 
@@ -62,9 +62,20 @@ int main(void) {
                           cls_atm_ctrl, cls_atm_step, &scr) == 1);
     assert(scr.kind == SCREEN_ATM && scr.atm_mode == 2);
     assert(scr.amount == 1000 && scr.can_dec == 1 && scr.can_inc == 0);
-    assert(scr.min_val == 0 && scr.max_val == 1000 && scr.base_unit == 1);
+    assert(scr.min_val == 10 && scr.max_val == 1000 && scr.base_unit == 1 && scr.accel_addr == 0);
     assert(scr.amt_addr1 == atm_ctrl_addr + 0x68ULL);
     assert(scr.amt_addr2 == atm_step_addr + 0x38ULL);
+
+    /* ATM small balance below $10 allows $0 minimum */
+    wr_u32(atm_ctrl, 0x64, 1u);
+    wr_u32(atm_ctrl, 0x68, 5u);
+    wr_u32(atm_ctrl, 0x70, 7u);
+    wr_u32(atm_step, 0x20, 0x00010101u);
+    wr_u32(atm_step, 0x30, 5u);
+    wr_u32(atm_step, 0x38, 0u);
+    assert(cash_parse_atm(atm_ctrl_addr, atm_ctrl, atm_step_addr, atm_step,
+                          cls_atm_ctrl, cls_atm_step, &scr) == 1);
+    assert(scr.min_val == 0 && scr.max_val == 7);
 
     /* ATM Withdraw at minimum (mode=1, amount=10, step+0x30=10, step+0x20=0x00010001) */
     wr_u32(atm_ctrl, 0x64, 1u);
@@ -123,6 +134,7 @@ int main(void) {
     assert(scr.min_val == 100 && scr.max_val == 66400 && scr.base_unit == 100);
     assert(scr.amt_addr1 == bm_ctrl_addr + 0x1CCULL);
     assert(scr.amt_addr2 == bm_step_addr + 0x008ULL);
+    assert(scr.accel_addr == bm_ctrl_addr + 0x1C8ULL);
 
     /* 1-step skew tolerance on BuckMe ($100) */
     wr_u32(bm_step, 0x008, 2900u);

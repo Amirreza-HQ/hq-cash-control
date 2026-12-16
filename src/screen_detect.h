@@ -51,6 +51,7 @@ struct cash_screen {
     uint64_t step_addr;
     uint64_t amt_addr1;
     uint64_t amt_addr2;
+    uint64_t accel_addr;
     int32_t  amount;
     int32_t  min_val;
     int32_t  max_val;
@@ -142,9 +143,12 @@ static inline int cash_parse_atm_ex(uint64_t ctrl_addr, const unsigned char *ctr
     out->amt_addr1 = ctrl_addr + 0x68ULL;
     out->amt_addr2 = step_addr + (uint64_t)step_off;
     out->amount    = amt1;
-    out->min_val   = !can_dec ? amt1 : 0;
+    int32_t min_v  = (max_v >= 10) ? 10 : 0;
+    if (!can_dec) min_v = amt1;
+    out->min_val   = min_v;
     out->max_val   = max_v;
     out->base_unit = 1;
+    out->accel_addr = 0;
     return 1;
 }
 
@@ -202,6 +206,7 @@ static inline int cash_parse_buckme_ex(uint64_t ctrl_addr, const unsigned char *
     out->step_addr = step_addr;
     out->amt_addr1 = ctrl_addr + 0x1CCULL;
     out->amt_addr2 = step_addr + 0x008ULL;
+    out->accel_addr = ctrl_addr + 0x1C8ULL;
     out->amount    = amt1;
     out->min_val   = 100;
     out->max_val   = max_v;

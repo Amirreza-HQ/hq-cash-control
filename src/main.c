@@ -874,6 +874,9 @@ int main(void) {
 
                     if (cash_calc_nudge(live.amount, delta, min_lim, max_lim, live.base_unit,
                                         &target, &pre, &need_write, &dir_btn)) {
+                        int32_t zero_acc = 0;
+                        if (live.accel_addr)
+                            (void)wr(live.accel_addr, &zero_acc, 4);
                         if (!need_write || (wr(live.amt_addr1, &pre, 4) && wr(live.amt_addr2, &pre, 4))) {
                             ctrl.inject_btn = dir_btn;
                             ctrl.pulse_req++;
