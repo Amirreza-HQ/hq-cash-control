@@ -5,15 +5,18 @@
 
 #define CASH_GAME_BASE    0x400000ULL
 #define CASH_CTRL_RVA     0xE7C5C00ULL   /* 128B in verified-zero gap between fm_bridge (0xE7C5800) & mvfg reg_shared (0xE7C6000) */
-#define CASH_PROMPT_CAP          224u
-#define CASH_PROMPT_BM_K_RVA     0xE7C5880ULL  /* 0x80..0x960 */
-#define CASH_PROMPT_BM_M_RVA     0xE7C5960ULL  /* 0x960..0xA40 */
-#define CASH_PROMPT_BM_DM_RVA    0xE7C5A40ULL  /* 0xA40..0xB20 */
-#define CASH_PROMPT_BM_ALL_RVA   0xE7C5B20ULL  /* 0xB20..0xC00 */
-#define CASH_PROMPT_ATM_W_RVA    0xE7C5C80ULL  /* 0xC80..0xD60 */
-#define CASH_PROMPT_ATM_D_RVA    0xE7C5D60ULL  /* 0xD60..0xE40 */
-#define CASH_PROMPT_STASH_MIN_W_RVA 0xE7C5E40ULL /* 0xE40..0xF20 */
-#define CASH_PROMPT_STASH_MIN_G_RVA 0xE7C5F20ULL /* 0xF20..0x1000 */
+#define CASH_PROMPT_BM_CAP          160u
+#define CASH_PROMPT_ADJ_CAP         256u
+#define CASH_PROMPT_CAP             224u
+#define CASH_PROMPT_BM_K_RVA        0xE7C5880ULL  /* 0x880..0x920 */
+#define CASH_PROMPT_BM_M_RVA        0xE7C5920ULL  /* 0x920..0x9C0 */
+#define CASH_PROMPT_BM_DM_RVA       0xE7C59C0ULL  /* 0x9C0..0xA60 */
+#define CASH_PROMPT_BM_ALL_RVA      0xE7C5A60ULL  /* 0xA60..0xB00 */
+#define CASH_PROMPT_ADJ_RVA         0xE7C5B00ULL  /* 0xB00..0xC00 */
+#define CASH_PROMPT_ATM_W_RVA       0xE7C5C80ULL  /* 0xC80..0xD60 */
+#define CASH_PROMPT_ATM_D_RVA       0xE7C5D60ULL  /* 0xD60..0xE40 */
+#define CASH_PROMPT_STASH_MIN_W_RVA 0xE7C5E40ULL  /* 0xE40..0xF20 */
+#define CASH_PROMPT_STASH_MIN_G_RVA 0xE7C5F20ULL  /* 0xF20..0x1000 */
 #define CASH_PAD_GOT_RVA  0xA3EA780ULL
 #define CASH_MAGIC        0x48534143u   /* "CASH" little-endian */
 

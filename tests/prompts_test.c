@@ -4,7 +4,7 @@
 #include "prompts.h"
 
 int main(void) {
-    char buf[256];
+    char buf[320];
 
     assert(cash_fmt_usd(buf, sizeof buf, 1) > 0 && strcmp(buf, "$1") == 0);
     assert(cash_fmt_usd(buf, sizeof buf, 100) > 0 && strcmp(buf, "$100") == 0);
@@ -51,7 +51,7 @@ int main(void) {
     assert(strstr(buf, "~n~") == NULL);
     assert(strstr(buf, "~COLOR_GREY~Min~s~") != NULL);
 
-    /* BuckMe phone-screen stacked rows under all 4 Family Savings Goal templates (ASCII badges, no ~INPUT_) */
+    /* BuckMe phone-screen stacked rows under all 4 Family Savings Goal templates */
     const char *tmpls[4] = {
         "Goal ~1$~K",
         "Goal ~1$~M",
@@ -60,7 +60,7 @@ int main(void) {
     };
     for (int i = 0; i < 4; i++) {
         int nb = cash_prompt_buckme_goal(buf, sizeof buf, tmpls[i], &cfg);
-        assert(nb > 0 && (size_t)nb < CASH_PROMPT_CAP);
+        assert(nb > 0 && (size_t)nb < CASH_PROMPT_BM_CAP);
         assert(strncmp(buf, tmpls[i], strlen(tmpls[i])) == 0);
         assert(strstr(buf, "~INPUT_") == NULL);
         assert(strstr(buf, "~n~~n~[D-Pad]  +/-$100~n~") != NULL);
@@ -68,7 +68,23 @@ int main(void) {
         assert(strstr(buf, "[L2/R2]  +/-$10,000") != NULL);
     }
 
-    /* Custom large step sizes still stay within CASH_PROMPT_CAP */
+    /* Pre-armed bottom-right Adjust instruction bar with real DualSense icons */
+    int ab = cash_prompt_adjust(buf, sizeof buf, SCREEN_BUCKME, &cfg);
+    assert(ab > 0 && (size_t)ab < CASH_PROMPT_ADJ_CAP);
+    assert(strstr(buf, "~n~") == NULL);
+    assert(strcmp(buf, "+/-$10,000 ~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~  |  +/-$1,000 ~INPUT_GAME_MENU_TAB_LEFT~~INPUT_GAME_MENU_TAB_RIGHT~  |  +/-$100") == 0);
+
+    int aa = cash_prompt_adjust(buf, sizeof buf, SCREEN_ATM, &cfg);
+    assert(aa > 0 && (size_t)aa < CASH_PROMPT_ADJ_CAP);
+    assert(strstr(buf, "~n~") == NULL);
+    assert(strcmp(buf, "+/-$1,000 ~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~  |  +/-$100 ~INPUT_GAME_MENU_TAB_LEFT~~INPUT_GAME_MENU_TAB_RIGHT~  |  +/-$1") == 0);
+
+    assert(cash_prompt_adjust(buf, sizeof buf, SCREEN_STASH, &cfg) == 0);
+    assert(buf[0] == 0);
+    assert(cash_prompt_adjust(buf, sizeof buf, SCREEN_NONE, &cfg) == 0);
+    assert(buf[0] == 0);
+
+    /* Custom large step sizes stay within dedicated BSS buffer capacities */
     cfg.atm_fine = 5;
     cfg.atm_med = 250;
     cfg.atm_large = 50000;
@@ -77,14 +93,17 @@ int main(void) {
     cfg.buckme_large = 100000;
     assert(cash_prompt_atm_subtitle(buf, sizeof buf, 0, &cfg) < (int)CASH_PROMPT_CAP);
     assert(cash_prompt_stash_min(buf, sizeof buf, 0, &cfg) < (int)CASH_PROMPT_CAP);
-    assert(cash_prompt_buckme_goal(buf, sizeof buf, "Goal ~1$~.~2~M", &cfg) < (int)CASH_PROMPT_CAP);
+    assert(cash_prompt_buckme_goal(buf, sizeof buf, "Goal ~1$~.~2~M", &cfg) < (int)CASH_PROMPT_BM_CAP);
+    assert(cash_prompt_adjust(buf, sizeof buf, SCREEN_BUCKME, &cfg) < (int)CASH_PROMPT_ADJ_CAP);
+    assert(cash_prompt_adjust(buf, sizeof buf, SCREEN_ATM, &cfg) < (int)CASH_PROMPT_ADJ_CAP);
 
-    /* Verify BSS prompt buffers do not overlap mvfg_bridge, cash_ctrl, or MVFG VA_DATA */
+    /* Verify BSS prompt buffers stay strictly in [0xE7C5880, 0xE7C6000] with zero overlap */
     assert(CASH_PROMPT_BM_K_RVA >= 0xE7C5880ULL);
-    assert(CASH_PROMPT_BM_K_RVA + CASH_PROMPT_CAP == CASH_PROMPT_BM_M_RVA);
-    assert(CASH_PROMPT_BM_M_RVA + CASH_PROMPT_CAP == CASH_PROMPT_BM_DM_RVA);
-    assert(CASH_PROMPT_BM_DM_RVA + CASH_PROMPT_CAP == CASH_PROMPT_BM_ALL_RVA);
-    assert(CASH_PROMPT_BM_ALL_RVA + CASH_PROMPT_CAP == CASH_CTRL_RVA);
+    assert(CASH_PROMPT_BM_K_RVA + CASH_PROMPT_BM_CAP == CASH_PROMPT_BM_M_RVA);
+    assert(CASH_PROMPT_BM_M_RVA + CASH_PROMPT_BM_CAP == CASH_PROMPT_BM_DM_RVA);
+    assert(CASH_PROMPT_BM_DM_RVA + CASH_PROMPT_BM_CAP == CASH_PROMPT_BM_ALL_RVA);
+    assert(CASH_PROMPT_BM_ALL_RVA + CASH_PROMPT_BM_CAP == CASH_PROMPT_ADJ_RVA);
+    assert(CASH_PROMPT_ADJ_RVA + CASH_PROMPT_ADJ_CAP == CASH_CTRL_RVA);
     assert(CASH_PROMPT_ATM_W_RVA == CASH_CTRL_RVA + 0x80ULL);
     assert(CASH_PROMPT_ATM_W_RVA + CASH_PROMPT_CAP == CASH_PROMPT_ATM_D_RVA);
     assert(CASH_PROMPT_ATM_D_RVA + CASH_PROMPT_CAP == CASH_PROMPT_STASH_MIN_W_RVA);

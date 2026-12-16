@@ -19,6 +19,8 @@
 #define GXT_OBJ_BM_GOAL_M     0x8061678aad0ULL  /* "Goal ~1$~M" */
 #define GXT_OBJ_BM_GOAL_DM    0x80616775f00ULL  /* "Goal ~1$~.~2~M" */
 #define GXT_OBJ_BM_GOAL_ALL   0x80616728750ULL  /* "All goals reached!" */
+#define GXT_OBJ_ADJUST_1      0x8061671d660ULL  /* "Adjust" */
+#define GXT_OBJ_ADJUST_2      0x80616736970ULL  /* "Adjust" */
 
 /* Native GTA VI DualSense button tokens verified in the GXT2 bank. */
 #define TOK_DPAD_LR  "~INPUT_FRONTEND_LEFT~~INPUT_FRONTEND_RIGHT~"
@@ -87,4 +89,27 @@ static inline int cash_prompt_buckme_goal(char *out, size_t cap, const char *goa
         "[L1/R1]  +/-%s~n~"
         "[L2/R2]  +/-%s",
         goal_tmpl, f, m, l);
+}
+
+/* Pre-arms GTA VI's bottom-right "Adjust [D-Pad]" instruction label with real DualSense icons for BuckMe & ATM. */
+static inline int cash_prompt_adjust(char *out, size_t cap, enum cash_screen_kind kind, const struct cash_cfg *cfg) {
+    if (!out || cap == 0) return 0;
+    if (!cfg || (kind != SCREEN_ATM && kind != SCREEN_BUCKME)) {
+        out[0] = 0;
+        return 0;
+    }
+
+    char f[24], m[24], l[24];
+    if (kind == SCREEN_BUCKME) {
+        cash_fmt_usd(f, sizeof f, cfg->buckme_fine);
+        cash_fmt_usd(m, sizeof m, cfg->buckme_med);
+        cash_fmt_usd(l, sizeof l, cfg->buckme_large);
+    } else {
+        cash_fmt_usd(f, sizeof f, cfg->atm_fine);
+        cash_fmt_usd(m, sizeof m, cfg->atm_med);
+        cash_fmt_usd(l, sizeof l, cfg->atm_large);
+    }
+    return snprintf(out, cap,
+        "+/-%s " TOK_L2_R2 "  |  +/-%s " TOK_L1_R1 "  |  +/-%s",
+        l, m, f);
 }

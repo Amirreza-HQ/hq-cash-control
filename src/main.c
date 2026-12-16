@@ -328,19 +328,22 @@ enum {
     PSLOT_BM_M,
     PSLOT_BM_DM,
     PSLOT_BM_ALL,
+    PSLOT_ADJ_1,
+    PSLOT_ADJ_2,
     PSLOT_COUNT
 };
 
 struct prompt_mgr {
-    struct prompt_slot slots[PSLOT_COUNT];
-    int                bank_ok;
+    struct prompt_slot    slots[PSLOT_COUNT];
+    int                   bank_ok;
+    enum cash_screen_kind adj_kind;
 };
 
 static void prompt_write_slot(struct prompt_slot *s, const char *text) {
     if (!s->ready || !text || !text[0]) return;
     size_t n = strlen(text);
     if (n >= s->buf_cap) n = s->buf_cap - 1;
-    char tmp[CASH_PROMPT_CAP];
+    char tmp[CASH_PROMPT_ADJ_CAP];
     if (n >= sizeof tmp) n = sizeof tmp - 1;
     memcpy(tmp, text, n);
     tmp[n] = 0;
@@ -357,14 +360,17 @@ static void prompt_restore_slot(struct prompt_slot *s) {
 
 static void prompts_init(struct prompt_mgr *pm) {
     memset(pm, 0, sizeof *pm);
-    pm->slots[PSLOT_ATM_W]       = (struct prompt_slot){ GXT_OBJ_ATM_WITHDRAW, CASH_PROMPT_ATM_W_RVA,       CASH_PROMPT_CAP, "Choose how much",    0, 0, 0 };
-    pm->slots[PSLOT_ATM_D]       = (struct prompt_slot){ GXT_OBJ_ATM_DEPOSIT,  CASH_PROMPT_ATM_D_RVA,       CASH_PROMPT_CAP, "Choose how much",    0, 0, 0 };
-    pm->slots[PSLOT_STASH_MIN_W] = (struct prompt_slot){ GXT_OBJ_STASH_MIN_W,  CASH_PROMPT_STASH_MIN_W_RVA, CASH_PROMPT_CAP, "~COLOR_WHITE~Min",   0, 0, 0 };
-    pm->slots[PSLOT_STASH_MIN_G] = (struct prompt_slot){ GXT_OBJ_STASH_MIN_G,  CASH_PROMPT_STASH_MIN_G_RVA, CASH_PROMPT_CAP, "~COLOR_GREY~Min",    0, 0, 0 };
-    pm->slots[PSLOT_BM_K]        = (struct prompt_slot){ GXT_OBJ_BM_GOAL_K,    CASH_PROMPT_BM_K_RVA,        CASH_PROMPT_CAP, "Goal ",              0, 0, 0 };
-    pm->slots[PSLOT_BM_M]        = (struct prompt_slot){ GXT_OBJ_BM_GOAL_M,    CASH_PROMPT_BM_M_RVA,        CASH_PROMPT_CAP, "Goal ",              0, 0, 0 };
-    pm->slots[PSLOT_BM_DM]       = (struct prompt_slot){ GXT_OBJ_BM_GOAL_DM,   CASH_PROMPT_BM_DM_RVA,       CASH_PROMPT_CAP, "Goal ",              0, 0, 0 };
-    pm->slots[PSLOT_BM_ALL]      = (struct prompt_slot){ GXT_OBJ_BM_GOAL_ALL,  CASH_PROMPT_BM_ALL_RVA,      CASH_PROMPT_CAP, "All goals",          0, 0, 0 };
+    pm->adj_kind = SCREEN_NONE;
+    pm->slots[PSLOT_ATM_W]       = (struct prompt_slot){ GXT_OBJ_ATM_WITHDRAW, CASH_PROMPT_ATM_W_RVA,       CASH_PROMPT_CAP,     "Choose how much",    0, 0, 0 };
+    pm->slots[PSLOT_ATM_D]       = (struct prompt_slot){ GXT_OBJ_ATM_DEPOSIT,  CASH_PROMPT_ATM_D_RVA,       CASH_PROMPT_CAP,     "Choose how much",    0, 0, 0 };
+    pm->slots[PSLOT_STASH_MIN_W] = (struct prompt_slot){ GXT_OBJ_STASH_MIN_W,  CASH_PROMPT_STASH_MIN_W_RVA, CASH_PROMPT_CAP,     "~COLOR_WHITE~Min",   0, 0, 0 };
+    pm->slots[PSLOT_STASH_MIN_G] = (struct prompt_slot){ GXT_OBJ_STASH_MIN_G,  CASH_PROMPT_STASH_MIN_G_RVA, CASH_PROMPT_CAP,     "~COLOR_GREY~Min",    0, 0, 0 };
+    pm->slots[PSLOT_BM_K]        = (struct prompt_slot){ GXT_OBJ_BM_GOAL_K,    CASH_PROMPT_BM_K_RVA,        CASH_PROMPT_BM_CAP,  "Goal ",              0, 0, 0 };
+    pm->slots[PSLOT_BM_M]        = (struct prompt_slot){ GXT_OBJ_BM_GOAL_M,    CASH_PROMPT_BM_M_RVA,        CASH_PROMPT_BM_CAP,  "Goal ",              0, 0, 0 };
+    pm->slots[PSLOT_BM_DM]       = (struct prompt_slot){ GXT_OBJ_BM_GOAL_DM,   CASH_PROMPT_BM_DM_RVA,       CASH_PROMPT_BM_CAP,  "Goal ",              0, 0, 0 };
+    pm->slots[PSLOT_BM_ALL]      = (struct prompt_slot){ GXT_OBJ_BM_GOAL_ALL,  CASH_PROMPT_BM_ALL_RVA,      CASH_PROMPT_BM_CAP,  "All goals",          0, 0, 0 };
+    pm->slots[PSLOT_ADJ_1]       = (struct prompt_slot){ GXT_OBJ_ADJUST_1,     CASH_PROMPT_ADJ_RVA,         CASH_PROMPT_ADJ_CAP, "Adjust",             0, 0, 0 };
+    pm->slots[PSLOT_ADJ_2]       = (struct prompt_slot){ GXT_OBJ_ADJUST_2,     CASH_PROMPT_ADJ_RVA,         CASH_PROMPT_ADJ_CAP, "Adjust",             0, 0, 0 };
 
     uint64_t vt = 0;
     if (!rd(GXT_BANK_BASE, &vt, 8) || vt != GXT_BANK_VTABLE) {
@@ -373,7 +379,7 @@ static void prompts_init(struct prompt_mgr *pm) {
     }
     pm->bank_ok = 1;
 
-    int atm_ok = 0, stash_ok = 0, bm_ok = 0;
+    int atm_ok = 0, stash_ok = 0, bm_ok = 0, adj_ok = 0;
     for (int i = 0; i < PSLOT_COUNT; i++) {
         struct prompt_slot *s = &pm->slots[i];
         uint64_t pair[2] = { 0, 0 };
@@ -396,9 +402,10 @@ static void prompts_init(struct prompt_mgr *pm) {
         }
         if (i <= PSLOT_ATM_D) atm_ok++;
         else if (i <= PSLOT_STASH_MIN_G) stash_ok++;
-        else bm_ok++;
+        else if (i <= PSLOT_BM_ALL) bm_ok++;
+        else adj_ok++;
     }
-    L("prompts: ready (atm=%d/2 stash=%d/2 buckme=%d/4)", atm_ok, stash_ok, bm_ok);
+    L("prompts: ready (atm=%d/2 stash=%d/2 buckme=%d/4 adjust=%d/2)", atm_ok, stash_ok, bm_ok, adj_ok);
 }
 
 static void prompts_apply_static(struct prompt_mgr *pm, const struct cash_cfg *cfg) {
@@ -406,6 +413,7 @@ static void prompts_apply_static(struct prompt_mgr *pm, const struct cash_cfg *c
     if (!cfg->show_prompts) {
         for (int i = 0; i < PSLOT_COUNT; i++)
             prompt_restore_slot(&pm->slots[i]);
+        pm->adj_kind = SCREEN_NONE;
         return;
     }
     char buf[CASH_PROMPT_CAP];
@@ -425,12 +433,43 @@ static void prompts_apply_static(struct prompt_mgr *pm, const struct cash_cfg *c
         prompt_write_slot(&pm->slots[PSLOT_BM_DM], buf);
     if (cash_prompt_buckme_goal(buf, sizeof buf, "All goals reached!", cfg) > 0)
         prompt_write_slot(&pm->slots[PSLOT_BM_ALL], buf);
+    pm->adj_kind = SCREEN_NONE;
+}
+
+static void prompts_set_adjust(struct prompt_mgr *pm, enum cash_screen_kind kind, const struct cash_cfg *cfg) {
+    if (!pm->bank_ok) return;
+    if (kind != SCREEN_ATM && kind != SCREEN_BUCKME)
+        kind = SCREEN_NONE;
+    if (!cfg->show_prompts)
+        kind = SCREEN_NONE;
+    if (kind == pm->adj_kind)
+        return;
+
+    if (kind == SCREEN_NONE) {
+        prompt_restore_slot(&pm->slots[PSLOT_ADJ_1]);
+        prompt_restore_slot(&pm->slots[PSLOT_ADJ_2]);
+        pm->adj_kind = SCREEN_NONE;
+        return;
+    }
+
+    char buf[CASH_PROMPT_ADJ_CAP];
+    if (cash_prompt_adjust(buf, sizeof buf, kind, cfg) <= 0) return;
+
+    uint64_t dst = CASH_GAME_BASE + CASH_PROMPT_ADJ_RVA;
+    if (!wr(dst, buf, strlen(buf) + 1)) return;
+    for (int i = PSLOT_ADJ_1; i <= PSLOT_ADJ_2; i++) {
+        struct prompt_slot *s = &pm->slots[i];
+        if (s->ready && wr(s->obj_addr + 8ULL, &dst, 8))
+            s->patched = 1;
+    }
+    pm->adj_kind = kind;
 }
 
 static void prompts_restore_all(struct prompt_mgr *pm) {
     if (!pm->bank_ok) return;
     for (int i = 0; i < PSLOT_COUNT; i++)
         prompt_restore_slot(&pm->slots[i]);
+    pm->adj_kind = SCREEN_NONE;
 }
 
 static void set_ctrl_active(int active, uint32_t mask_buttons, uint8_t mask_lstick) {
@@ -805,7 +844,7 @@ static int try_read_screen_at(const struct class_addrs *ca, enum cash_screen_kin
 }
 
 static int scan_for_screen(const struct class_addrs *ca, struct cash_screen *out,
-                           char *rej, size_t rej_cap) {
+                           enum cash_screen_kind *prearm_out, char *rej, size_t rej_cap) {
     static unsigned char page[16384u];
     uint64_t atm_c[8];
     uint64_t bm_c[16];
@@ -814,6 +853,7 @@ static int scan_for_screen(const struct class_addrs *ca, struct cash_screen *out
     int n_atmc = 0, n_bmc = 0, n_bms = 0, n_stashc = 0;
 
     if (rej && rej_cap) rej[0] = 0;
+    if (prearm_out) *prearm_out = SCREEN_NONE;
 
     for (uint64_t off = 0; off < ca->vm_size; off += sizeof page) {
         size_t todo = (size_t)((ca->vm_size - off < sizeof page) ? (ca->vm_size - off) : sizeof page);
@@ -836,6 +876,11 @@ static int scan_for_screen(const struct class_addrs *ca, struct cash_screen *out
                 }
             }
         }
+    }
+
+    if (prearm_out) {
+        if (n_bmc > 0) *prearm_out = SCREEN_BUCKME;
+        else if (n_atmc > 0) *prearm_out = SCREEN_ATM;
     }
 
     for (int i = n_atmc - 1; i >= 0; i--) {
@@ -978,14 +1023,16 @@ int main(void) {
                 }
 
                 struct cash_screen found;
+                enum cash_screen_kind prearm = SCREEN_NONE;
                 char rej[160];
-                if (scan_for_screen(&ca, &found, rej, sizeof rej)) {
+                if (scan_for_screen(&ca, &found, &prearm, rej, sizeof rej)) {
                     active_scr = found;
                     is_active = 1;
                     miss_count = 0;
                     last_pulse_done_ms = 0;
                     pulse_was_busy = 0;
                     cash_repeater_reset(&rep);
+                    prompts_set_adjust(&pm, found.kind, &cfg);
                     set_ctrl_active(1, found.kind == SCREEN_STASH ? BTN_MASK_STASH : BTN_MASK_DEFAULT,
                                     (uint8_t)cfg.lock_lstick);
                     if (have_ctrl)
@@ -996,6 +1043,7 @@ int main(void) {
                       : (found.atm_mode == 2 ? "ATM Deposit" : "ATM Withdraw"),
                       (int)found.amount, (int)found.min_val, (int)found.max_val, (int)found.base_unit);
                 } else {
+                    prompts_set_adjust(&pm, prearm, &cfg);
                     if (have_ctrl)
                         update_status((int)g_pid, 0, SCREEN_NONE, mv_l, mv_a, st_c.total_calls, st_c.total_pulses, rej[0] ? rej : "none");
                     usleep(120000);
