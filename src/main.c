@@ -763,6 +763,11 @@ int main(void) {
         int32_t session_max = 0;
         uint64_t last_pulse_done_ms = 0;
         int pulse_was_busy = 0;
+        int mon_active = 0;
+        int32_t mon_cur = 0;
+        int32_t mon_delta = 0;
+        int32_t mon_pre = 0;
+        int32_t mon_target = 0;
 
         for (;;) {
             if (poll_stop_request()) {
@@ -792,6 +797,7 @@ int main(void) {
                     session_max = found.max_val;
                     last_pulse_done_ms = 0;
                     pulse_was_busy = 0;
+                    mon_active = 0;
                     cash_repeater_reset(&rep);
                     set_ctrl_active(1, (uint8_t)cfg.lock_lstick);
                     if (have_ctrl)
@@ -816,6 +822,7 @@ int main(void) {
                 set_ctrl_active(0, (uint8_t)cfg.lock_lstick);
                 is_active = 0;
                 miss_count = 0;
+                mon_active = 0;
                 cash_repeater_reset(&rep);
                 L("screen: %s closed", active_scr.kind == SCREEN_ATM ? "ATM" : "BuckMe");
                 usleep(80000);
@@ -841,6 +848,7 @@ int main(void) {
             if (!rd(CASH_GAME_BASE + CASH_CTRL_RVA, &ctrl, sizeof ctrl) || ctrl.magic != CASH_MAGIC) {
                 is_active = 0;
                 miss_count = 0;
+                mon_active = 0;
                 continue;
             }
             update_status((int)g_pid, 1, (int)live.kind, g_mvfg_loader, g_mvfg_auto,
@@ -852,6 +860,18 @@ int main(void) {
                 last_pulse_done_ms = t;
             }
             pulse_was_busy = pulse_busy;
+
+            if (!pulse_busy && mon_active && last_pulse_done_ms > 0 && (t - last_pulse_done_ms >= 90ULL)) {
+                mon_active = 0;
+                if (live.amount != mon_target) {
+                    uint32_t s20_24[2] = { 0, 0 };
+                    if (live.kind == SCREEN_ATM)
+                        (void)rd(live.step_addr + 0x20ULL, s20_24, sizeof s20_24);
+                    L("diag: cur=%d delta=%d pre=%d target=%d got=%d s20=%x s24=%x",
+                      (int)mon_cur, (int)mon_delta, (int)mon_pre, (int)mon_target,
+                      (int)live.amount, s20_24[0], s20_24[1]);
+                }
+            }
 
             int can_fire = !pulse_busy && (last_pulse_done_ms == 0 || t - last_pulse_done_ms >= 35ULL);
             int tier = 0;
@@ -877,12 +897,40 @@ int main(void) {
                         int32_t zero_acc = 0;
                         if (live.accel_addr)
                             (void)wr(live.accel_addr, &zero_acc, 4);
-                        if (!need_write || (wr(live.amt_addr1, &pre, 4) && wr(live.amt_addr2, &pre, 4))) {
+                        int write_ok = 1;
+                        if (need_write) {
+                            write_ok = 0;
+                            for (int attempt = 0; attempt < 5; attempt++) {
+                                if (!wr(live.amt_addr1, &pre, 4) || !wr(live.amt_addr2, &pre, 4))
+                                    break;
+                                int32_t v1 = -1, v2 = -1;
+                                if (rd(live.amt_addr1, &v1, 4) && rd(live.amt_addr2, &v2, 4) &&
+                                    v1 == pre && v2 == pre) {
+                                    if (attempt > 0)
+                                        L("sync: pre=%d stabilized on try %d", (int)pre, attempt + 1);
+                                    write_ok = 1;
+                                    break;
+                                }
+                                usleep(2000);
+                            }
+                            if (!write_ok)
+                                L("sync: pre=%d failed verify (cur=%d)", (int)pre, (int)live.amount);
+                        }
+                        if (write_ok) {
                             ctrl.inject_btn = dir_btn;
                             ctrl.pulse_req++;
                             if (wr(CASH_GAME_BASE + CASH_CTRL_RVA + offsetof(struct cash_ctrl, inject_btn),
                                    &ctrl.inject_btn, 8)) {
                                 pulse_was_busy = 1;
+                                if (need_write) {
+                                    mon_active = 1;
+                                    mon_cur    = live.amount;
+                                    mon_delta  = delta;
+                                    mon_pre    = pre;
+                                    mon_target = target;
+                                } else {
+                                    mon_active = 0;
+                                }
                             }
                         }
                     }
