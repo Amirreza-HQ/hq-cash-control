@@ -2,6 +2,8 @@ name: Build HQ Cash Control
 
 on:
   push:
+    branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
 
@@ -12,7 +14,7 @@ jobs:
   test-and-build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install build tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq clang-18 lld-18 make python3 wget unzip
@@ -35,15 +37,29 @@ jobs:
 
       - name: Checksums
         run: |
-          sha256sum hq-cash-control.elf > SHA256SUMS.txt
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            cp hq-cash-control.elf "hq-cash-control-${GITHUB_REF_NAME}.elf"
+            sha256sum hq-cash-control.elf "hq-cash-control-${GITHUB_REF_NAME}.elf" > SHA256SUMS.txt
+          else
+            sha256sum hq-cash-control.elf > SHA256SUMS.txt
+          fi
           cat SHA256SUMS.txt
 
-      - name: Publish to latest release
-        if: github.ref == 'refs/heads/main'
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hq-cash-control
+          path: |
+            hq-cash-control.elf
+            SHA256SUMS.txt
+
+      - name: Publish tagged release
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if ! gh release view latest >/dev/null 2>&1; then
-            gh release create latest --title "HQ Cash Control (Latest Build)" --notes "Automated CI build from main" --target main
+          TAG="${GITHUB_REF_NAME}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "HQ Cash Control $TAG" --notes "Automated CI release for $TAG" --target "$GITHUB_SHA"
           fi
-          gh release upload latest hq-cash-control.elf SHA256SUMS.txt --clobber
+          gh release upload "$TAG" hq-cash-control.elf "hq-cash-control-${TAG}.elf" SHA256SUMS.txt --clobber
