@@ -759,6 +759,7 @@ int main(void) {
 
         int is_active = 0;
         int miss_count = 0;
+        int health_ticks = 0;
         uint64_t last_pulse_done_ms = 0;
         int pulse_was_busy = 0;
 
@@ -779,6 +780,25 @@ int main(void) {
 
                 struct cash_ctrl st_c;
                 int have_ctrl = rd(CASH_GAME_BASE + CASH_CTRL_RVA, &st_c, sizeof st_c) && st_c.magic == CASH_MAGIC;
+
+                if (++health_ticks >= 8) {
+                    health_ticks = 0;
+                    uint64_t cur_heap = 0;
+                    int heap_ok = rd(CASH_GAME_BASE + VM_HEAP_PTR_RVA, &cur_heap, 8) && cur_heap == ca.vm_heap;
+                    int cls_ok  = check_class_hash(ca.atm_ctrl, HASH1_ATM_CTRL, HASH2_ATM_CTRL);
+                    if (!heap_ok || !cls_ok) {
+                        L("vm: module/heap moved (save load/reload); re-resolving...");
+                        struct class_addrs fresh;
+                        if (resolve_classes(&fresh, 0)) {
+                            ca = fresh;
+                        } else {
+                            if (have_ctrl)
+                                update_status((int)g_pid, 0, SCREEN_NONE, mv_l, mv_a, st_c.total_calls, st_c.total_pulses, "re-resolving");
+                            usleep(400000);
+                            continue;
+                        }
+                    }
+                }
 
                 struct cash_screen found;
                 char rej[160];
@@ -812,6 +832,7 @@ int main(void) {
                 set_ctrl_active(0, (uint8_t)cfg.lock_lstick);
                 is_active = 0;
                 miss_count = 0;
+                health_ticks = 8;
                 cash_repeater_reset(&rep);
                 L("screen: %s closed", active_scr.kind == SCREEN_ATM ? "ATM" : "BuckMe");
                 usleep(80000);
