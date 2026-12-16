@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Avash-HQ/hq-cash-control/releases/latest"><img src="https://img.shields.io/github/v/release/Avash-HQ/hq-cash-control?style=for-the-badge&color=1f6feb&label=Download" alt="Download Latest Release"></a>
+  <a href="https://github.com/Amirreza-HQ/hq-cash-control/releases/latest"><img src="https://img.shields.io/github/v/release/Amirreza-HQ/hq-cash-control?style=for-the-badge&color=1f6feb&label=Download" alt="Download Latest Release"></a>
   <img src="https://img.shields.io/badge/PS5-GTA%20VI%20PPSA38500-6e40c9?style=for-the-badge" alt="PS5 GTA VI PPSA38500">
   <img src="https://img.shields.io/badge/Update-01.002.001-2ea043?style=for-the-badge" alt="Update 01.002.001">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-30363D?style=for-the-badge" alt="MIT License"></a>
@@ -70,7 +70,7 @@ Tap any tier for an immediate step; holding pauses for `320 ms` and then steps a
 
 > **Target:** Jailbroken PS5 running **GTA VI (`PPSA38500` `01.002.001`)**. Tested on firmware `12.40` (`CFI-1000A`).
 
-1. Download **`hq-cash-control.elf`** from the [latest release](https://github.com/Avash-HQ/hq-cash-control/releases/latest).
+1. Download **`hq-cash-control.elf`** from the [latest release](https://github.com/Amirreza-HQ/hq-cash-control/releases/latest).
 2. Send it to your PS5 using **Payload Manager** (`http://<PS5-IP>:8084` — upload and launch) or any payload sender via **`elfldr`** on port `9021`.
 3. Launch it **either before starting GTA VI or while already in-game**. Launching a newer version automatically signals the active process to restore original UI strings and hand over cleanly.
 
@@ -149,4 +149,4 @@ make
 
 ## License
 
-Released under the [MIT License](LICENSE) — developed by [Avash](https://github.com/Avash-HQ).
+Released under the [MIT License](LICENSE) — developed by [Amirreza](https://github.com/Amirreza-HQ).
