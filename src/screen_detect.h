@@ -234,7 +234,8 @@ static inline int cash_parse_stash(uint64_t stash_addr, uint64_t cls_word,
         return 0;
 
     if (cls_word != cls_stash)                     return 0;
-    if (cash_rd_u32(tail_buf, 0x08u) != 6u)        return 0; /* +0x838 == 6 when open (3 on close) */
+    uint32_t s838 = cash_rd_u32(tail_buf, 0x08u);
+    if (s838 != 5u && s838 != 6u)                  return 0; /* +0x838: 5=withdraw, 6=deposit (3/0 on close) */
     if (cash_rd_u32(tail_buf, 0x20u) != 0x00010001u) return 0; /* +0x850 active instance guard */
     if (cash_rd_u32(tail_buf, 0x78u) != 1u)        return 0; /* +0x8A8 == 1 while picker active */
 
@@ -245,7 +246,7 @@ static inline int cash_parse_stash(uint64_t stash_addr, uint64_t cls_word,
 
     memset(out, 0, sizeof *out);
     out->kind       = SCREEN_STASH;
-    out->atm_mode   = 0;
+    out->atm_mode   = (s838 == 5u) ? 1 : 2;
     out->can_dec    = (bstate != 0u);
     out->can_inc    = (bstate != 1u);
     out->ctrl_addr  = stash_addr;

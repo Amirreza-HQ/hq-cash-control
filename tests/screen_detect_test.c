@@ -183,13 +183,13 @@ int main(void) {
     const uint64_t cls_stash  = 0x0800EEA9F0E8ULL;
     const uint64_t stash_addr = 0x00F0006A1318ULL;
 
-    wr_u32(stash_tail, 0x08u, 6u);          /* +0x838 open */
+    wr_u32(stash_tail, 0x08u, 6u);          /* +0x838 open (deposit) */
     wr_u32(stash_tail, 0x20u, 0x00010001u); /* +0x850 active */
     wr_u32(stash_tail, 0x78u, 1u);          /* +0x8a8 active */
     wr_u32(stash_tail, 0x60u, 2u);          /* +0x890 mid */
     wr_u32(stash_tail, 0x64u, 299u);        /* +0x894 amt */
     assert(cash_parse_stash(stash_addr, cls_stash, stash_tail, cls_stash, &scr) == 1);
-    assert(scr.kind == SCREEN_STASH && scr.amount == 299);
+    assert(scr.kind == SCREEN_STASH && scr.atm_mode == 2 && scr.amount == 299);
     assert(scr.can_dec == 1 && scr.can_inc == 1);
     assert(scr.min_val == 1 && scr.amt_addr1 == stash_addr + 0x894ULL && scr.amt_addr2 == 0);
 
@@ -203,8 +203,22 @@ int main(void) {
     assert(cash_parse_stash(stash_addr, cls_stash, stash_tail, cls_stash, &scr) == 1);
     assert(scr.can_dec == 1 && scr.can_inc == 0 && scr.amount == 386);
 
+    /* Exact live Jason's Stash Withdraw snapshot (+0x838 = 5, amt = 134) */
+    const uint64_t stash_w_addr = 0x00F0006A2DE8ULL;
+    wr_u32(stash_tail, 0x08u, 5u);
+    wr_u32(stash_tail, 0x20u, 0x00010001u);
+    wr_u32(stash_tail, 0x78u, 1u);
+    wr_u32(stash_tail, 0x60u, 2u);
+    wr_u32(stash_tail, 0x64u, 134u);
+    assert(cash_parse_stash(stash_w_addr, cls_stash, stash_tail, cls_stash, &scr) == 1);
+    assert(scr.kind == SCREEN_STASH && scr.atm_mode == 1 && scr.amount == 134);
+    assert(scr.can_dec == 1 && scr.can_inc == 1 && scr.min_val == 1);
+    assert(scr.amt_addr1 == stash_w_addr + 0x894ULL && scr.amt_addr2 == 0);
+
     wr_u32(stash_tail, 0x08u, 3u);
     wr_u32(stash_tail, 0x78u, 0u);
+    assert(cash_parse_stash(stash_addr, cls_stash, stash_tail, cls_stash, &scr) == 0);
+    wr_u32(stash_tail, 0x08u, 0u);
     assert(cash_parse_stash(stash_addr, cls_stash, stash_tail, cls_stash, &scr) == 0);
 
     printf("screen_detect ok\n");

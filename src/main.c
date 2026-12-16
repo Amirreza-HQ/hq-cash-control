@@ -684,7 +684,7 @@ static int scan_for_screen(const struct class_addrs *ca, struct cash_screen *out
     uint64_t atm_c[8];
     uint64_t bm_c[16];
     uint64_t bm_s[16];
-    uint64_t stash_c[8];
+    uint64_t stash_c[64];
     int n_atmc = 0, n_bmc = 0, n_bms = 0, n_stashc = 0;
 
     if (rej && rej_cap) rej[0] = 0;
@@ -702,23 +702,31 @@ static int scan_for_screen(const struct class_addrs *ca, struct cash_screen *out
             } else if (v == ca->bm_step) {
                 if (n_bms < 16) bm_s[n_bms++] = addr;
             } else if (ca->stash_ctrl && v == ca->stash_ctrl) {
-                if (n_stashc < 8) stash_c[n_stashc++] = addr;
+                if (n_stashc < 64) {
+                    stash_c[n_stashc++] = addr;
+                } else {
+                    memmove(stash_c, stash_c + 1, 63 * sizeof stash_c[0]);
+                    stash_c[63] = addr;
+                }
             }
         }
     }
 
     for (int i = n_atmc - 1; i >= 0; i--) {
-        if (try_read_screen_at(ca, SCREEN_ATM, atm_c[i], 0, 0, out, rej, rej_cap))
+        char *rb = (rej && !rej[0]) ? rej : NULL;
+        if (try_read_screen_at(ca, SCREEN_ATM, atm_c[i], 0, 0, out, rb, rb ? rej_cap : 0))
             return 1;
     }
     for (int i = n_bmc - 1; i >= 0; i--) {
         for (int j = n_bms - 1; j >= 0; j--) {
-            if (try_read_screen_at(ca, SCREEN_BUCKME, bm_c[i], bm_s[j], 0, out, rej, rej_cap))
+            char *rb = (rej && !rej[0]) ? rej : NULL;
+            if (try_read_screen_at(ca, SCREEN_BUCKME, bm_c[i], bm_s[j], 0, out, rb, rb ? rej_cap : 0))
                 return 1;
         }
     }
     for (int i = n_stashc - 1; i >= 0; i--) {
-        if (try_read_screen_at(ca, SCREEN_STASH, stash_c[i], 0, 0, out, rej, rej_cap))
+        char *rb = (rej && !rej[0]) ? rej : NULL;
+        if (try_read_screen_at(ca, SCREEN_STASH, stash_c[i], 0, 0, out, rb, rb ? rej_cap : 0))
             return 1;
     }
     if (rej && rej_cap && !rej[0] && (n_atmc || n_bmc || n_bms || n_stashc)) {
@@ -852,7 +860,7 @@ int main(void) {
                         update_status((int)g_pid, 1, (int)found.kind, mv_l, mv_a, st_c.total_calls, st_c.total_pulses, "none");
                     L("screen: %s opened (amt=%d, range=%d..%d, base=%d)",
                       found.kind == SCREEN_BUCKME ? "BuckMe"
-                      : found.kind == SCREEN_STASH ? "Jason's Stash"
+                      : found.kind == SCREEN_STASH ? (found.atm_mode == 1 ? "Jason's Stash Withdraw" : "Jason's Stash Deposit")
                       : (found.atm_mode == 2 ? "ATM Deposit" : "ATM Withdraw"),
                       (int)found.amount, (int)found.min_val, (int)found.max_val, (int)found.base_unit);
                 } else {
