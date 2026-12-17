@@ -1526,6 +1526,7 @@ int main(void) {
                             ime_last_try_ms = 0;
                             ime_apply_deadline_ms = ime_closed_ms + 2000ULL;
                         } else {
+                            set_ctrl_clear_sysui(0u);
                             ime_wait_release = 1;
                             ime_cooldown_until = ime_closed_ms + 180ULL;
                         }
@@ -1583,7 +1584,12 @@ int main(void) {
             }
 
             if ((live.kind == SCREEN_ATM || live.kind == SCREEN_STASH) && keypad_on && tri_pressed && !pulse_busy) {
-                set_ctrl_mask(BTN_MASK_ALL, 1);
+                if (live.kind == SCREEN_ATM) {
+                    set_ctrl_mask(BTN_MASK_ALL_CLEAR, 1);
+                    set_ctrl_clear_sysui(1u);
+                } else {
+                    set_ctrl_mask(BTN_MASK_ALL, 1);
+                }
                 struct cash_ime_mem mem;
                 cash_ime_build_param(&mem, ime.remote_mem, ime.user_id,
                                      live.kind, live.atm_mode, live.min_val, live.max_val);
@@ -1597,6 +1603,7 @@ int main(void) {
                     ime_last_poll_ms = t;
                     cash_repeater_reset(&rep);
                 } else {
+                    set_ctrl_clear_sysui(0u);
                     set_ctrl_mask(active_mask_for_screen(live.kind, keypad_on), (uint8_t)cfg.lock_lstick);
                 }
                 usleep(4000);
