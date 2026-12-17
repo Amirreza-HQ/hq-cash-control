@@ -318,6 +318,7 @@ struct prompt_slot {
     uint64_t    buf_rva;
     size_t      buf_cap;
     const char *expect_prefix;
+    const char *vanilla_text;
     uint64_t    orig_str;
     int         ready;
     int         patched;
@@ -359,24 +360,30 @@ static void prompt_write_slot(struct prompt_slot *s, const char *text) {
 }
 
 static void prompt_restore_slot(struct prompt_slot *s) {
-    if (!s->ready || !s->patched || s->orig_str == 0) return;
-    if (wr(s->obj_addr + 8ULL, &s->orig_str, 8))
-        s->patched = 0;
+    if (!s->ready || !s->patched) return;
+    if (s->orig_str != 0) {
+        if (wr(s->obj_addr + 8ULL, &s->orig_str, 8))
+            s->patched = 0;
+    } else if (s->vanilla_text != NULL) {
+        size_t n = strlen(s->vanilla_text);
+        if (n < s->buf_cap && wr(CASH_GAME_BASE + s->buf_rva, s->vanilla_text, n + 1))
+            s->patched = 0;
+    }
 }
 
 static void prompts_init(struct prompt_mgr *pm) {
     memset(pm, 0, sizeof *pm);
     pm->adj_kind = SCREEN_NONE;
-    pm->slots[PSLOT_ATM_W]       = (struct prompt_slot){ GXT_OBJ_ATM_WITHDRAW, CASH_PROMPT_ATM_W_RVA,       CASH_PROMPT_ATM_CAP,   "Choose how much",    0, 0, 0 };
-    pm->slots[PSLOT_ATM_D]       = (struct prompt_slot){ GXT_OBJ_ATM_DEPOSIT,  CASH_PROMPT_ATM_D_RVA,       CASH_PROMPT_ATM_CAP,   "Choose how much",    0, 0, 0 };
-    pm->slots[PSLOT_STASH_MIN_W] = (struct prompt_slot){ GXT_OBJ_STASH_MIN_W,  CASH_PROMPT_STASH_MIN_W_RVA, CASH_PROMPT_STASH_CAP, "~COLOR_WHITE~Min",   0, 0, 0 };
-    pm->slots[PSLOT_STASH_MIN_G] = (struct prompt_slot){ GXT_OBJ_STASH_MIN_G,  CASH_PROMPT_STASH_MIN_G_RVA, CASH_PROMPT_STASH_CAP, "~COLOR_GREY~Min",    0, 0, 0 };
-    pm->slots[PSLOT_BM_K]        = (struct prompt_slot){ GXT_OBJ_BM_GOAL_K,    CASH_PROMPT_BM_K_RVA,        CASH_PROMPT_BM_CAP,  "Goal ",              0, 0, 0 };
-    pm->slots[PSLOT_BM_M]        = (struct prompt_slot){ GXT_OBJ_BM_GOAL_M,    CASH_PROMPT_BM_M_RVA,        CASH_PROMPT_BM_CAP,  "Goal ",              0, 0, 0 };
-    pm->slots[PSLOT_BM_DM]       = (struct prompt_slot){ GXT_OBJ_BM_GOAL_DM,   CASH_PROMPT_BM_DM_RVA,       CASH_PROMPT_BM_CAP,  "Goal ",              0, 0, 0 };
-    pm->slots[PSLOT_BM_ALL]      = (struct prompt_slot){ GXT_OBJ_BM_GOAL_ALL,  CASH_PROMPT_BM_ALL_RVA,      CASH_PROMPT_BM_CAP,  "All goals",          0, 0, 0 };
-    pm->slots[PSLOT_ADJ_1]       = (struct prompt_slot){ GXT_OBJ_ADJUST_1,     CASH_PROMPT_ADJ_RVA,         CASH_PROMPT_ADJ_CAP, "Adjust",             0, 0, 0 };
-    pm->slots[PSLOT_ADJ_2]       = (struct prompt_slot){ GXT_OBJ_ADJUST_2,     CASH_PROMPT_ADJ_RVA,         CASH_PROMPT_ADJ_CAP, "Adjust",             0, 0, 0 };
+    pm->slots[PSLOT_ATM_W]       = (struct prompt_slot){ GXT_OBJ_ATM_WITHDRAW, CASH_PROMPT_ATM_W_RVA,       CASH_PROMPT_ATM_CAP,   "Choose how much",  NULL,                  0, 0, 0 };
+    pm->slots[PSLOT_ATM_D]       = (struct prompt_slot){ GXT_OBJ_ATM_DEPOSIT,  CASH_PROMPT_ATM_D_RVA,       CASH_PROMPT_ATM_CAP,   "Choose how much",  NULL,                  0, 0, 0 };
+    pm->slots[PSLOT_STASH_MIN_W] = (struct prompt_slot){ GXT_OBJ_STASH_MIN_W,  CASH_PROMPT_STASH_MIN_W_RVA, CASH_PROMPT_STASH_CAP, "~COLOR_WHITE~Min", "~COLOR_WHITE~Min~s~", 0, 0, 0 };
+    pm->slots[PSLOT_STASH_MIN_G] = (struct prompt_slot){ GXT_OBJ_STASH_MIN_G,  CASH_PROMPT_STASH_MIN_G_RVA, CASH_PROMPT_STASH_CAP, "~COLOR_GREY~Min",  "~COLOR_GREY~Min~s~",  0, 0, 0 };
+    pm->slots[PSLOT_BM_K]        = (struct prompt_slot){ GXT_OBJ_BM_GOAL_K,    CASH_PROMPT_BM_K_RVA,        CASH_PROMPT_BM_CAP,  "Goal ",            NULL,                  0, 0, 0 };
+    pm->slots[PSLOT_BM_M]        = (struct prompt_slot){ GXT_OBJ_BM_GOAL_M,    CASH_PROMPT_BM_M_RVA,        CASH_PROMPT_BM_CAP,  "Goal ",            NULL,                  0, 0, 0 };
+    pm->slots[PSLOT_BM_DM]       = (struct prompt_slot){ GXT_OBJ_BM_GOAL_DM,   CASH_PROMPT_BM_DM_RVA,       CASH_PROMPT_BM_CAP,  "Goal ",            NULL,                  0, 0, 0 };
+    pm->slots[PSLOT_BM_ALL]      = (struct prompt_slot){ GXT_OBJ_BM_GOAL_ALL,  CASH_PROMPT_BM_ALL_RVA,      CASH_PROMPT_BM_CAP,  "All goals",        NULL,                  0, 0, 0 };
+    pm->slots[PSLOT_ADJ_1]       = (struct prompt_slot){ GXT_OBJ_ADJUST_1,     CASH_PROMPT_ADJ_RVA,         CASH_PROMPT_ADJ_CAP, "Adjust",           "Adjust",              0, 0, 0 };
+    pm->slots[PSLOT_ADJ_2]       = (struct prompt_slot){ GXT_OBJ_ADJUST_2,     CASH_PROMPT_ADJ_RVA,         CASH_PROMPT_ADJ_CAP, "Adjust",           "Adjust",              0, 0, 0 };
 
     uint64_t vt = 0;
     if (!rd(GXT_BANK_BASE, &vt, 8) || vt != GXT_BANK_VTABLE) {
@@ -450,7 +457,9 @@ static void prompts_apply_static(struct prompt_mgr *pm, const struct cash_cfg *c
         prompt_write_slot(&pm->slots[PSLOT_ATM_W], buf);
     if (cash_prompt_atm_subtitle_ex(buf, sizeof buf, 1, cfg, show_type) > 0)
         prompt_write_slot(&pm->slots[PSLOT_ATM_D], buf);
-    prompts_set_stash(pm, 0, cfg);
+    prompt_restore_slot(&pm->slots[PSLOT_STASH_MIN_W]);
+    prompt_restore_slot(&pm->slots[PSLOT_STASH_MIN_G]);
+    pm->stash_active = 0;
     if (cash_prompt_buckme_goal(buf, sizeof buf, "Goal ~1$~K", cfg) > 0)
         prompt_write_slot(&pm->slots[PSLOT_BM_K], buf);
     if (cash_prompt_buckme_goal(buf, sizeof buf, "Goal ~1$~M", cfg) > 0)
@@ -1376,7 +1385,7 @@ int main(void) {
                             ime_has_pending = 1;
                             ime_pending_amt = typed;
                             ime_pending_tries = 0;
-                            ime_apply_after_ms = t + 50ULL;
+                            ime_apply_after_ms = t;
                             ime_last_try_ms = 0;
                             ime_apply_deadline_ms = t + 2000ULL;
                         } else {
@@ -1401,7 +1410,7 @@ int main(void) {
                     ime_wait_release = 1;
                     ime_cooldown_until = t + 80ULL;
                 } else if (t >= ime_apply_after_ms && !pulse_busy &&
-                           (ime_last_try_ms == 0 || t - ime_last_try_ms >= 30ULL)) {
+                           (ime_last_try_ms == 0 || t - ime_last_try_ms >= 25ULL)) {
                     ime_pending_tries++;
                     ime_last_try_ms = t;
                     L("ime: applying typed amount $%d (cur=$%d try=%d)",

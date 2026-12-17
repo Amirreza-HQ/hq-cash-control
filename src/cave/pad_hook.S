@@ -81,6 +81,7 @@ cash_pad_hook:
     jz    .Lstore
     decl  %ecx
     movl  %ecx, 0x34(%r13)
+    andl  $0x7fffffff, %edx    /* clear SCE_PAD_INTERCEPTED on synthetic pulse frame only */
     orl   0x28(%r13), %edx      /* own |= inject_btn */
     incq  0x48(%r13)            /* total_pulses++ */
 
