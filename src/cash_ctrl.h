@@ -20,6 +20,8 @@
 #define CASH_PROMPT_STASH_MIN_W_RVA 0xE7C5EA0ULL  /* 0xEA0..0xF50 */
 #define CASH_PROMPT_STASH_MIN_G_RVA 0xE7C5F50ULL  /* 0xF50..0x1000 */
 #define CASH_PAD_GOT_RVA  0xA3EA780ULL
+#define CASH_GOT_SCAN_RVA 0xA3E9000ULL
+#define CASH_GOT_SCAN_LEN 0x3000u
 #define CASH_MAGIC        0x48534143u   /* "CASH" little-endian */
 
 #define BTN_UP            0x0010u
@@ -73,7 +75,8 @@ struct cash_ctrl {
     uint64_t rpc_arg1;        /* +0x60: second argument (%rsi) */
     int64_t  rpc_ret;         /* +0x68: return value (%rax) */
     uint32_t rpc_state;       /* +0x70: 0=idle, 1=req, 2=busy, 3=done */
-    uint32_t rpc_pad[3];      /* +0x74..+0x7F */
+    uint32_t clear_sysui;     /* +0x74: non-zero only during post-IME apply window */
+    uint64_t orig_sysui;      /* +0x78: original sceSystemServiceGetStatus address */
 };
 
 _Static_assert(sizeof(struct cash_ctrl) == 128, "struct cash_ctrl must be 128 bytes");
@@ -100,3 +103,5 @@ _Static_assert(offsetof(struct cash_ctrl, rpc_arg0) == 0x58, "offset rpc_arg0");
 _Static_assert(offsetof(struct cash_ctrl, rpc_arg1) == 0x60, "offset rpc_arg1");
 _Static_assert(offsetof(struct cash_ctrl, rpc_ret) == 0x68, "offset rpc_ret");
 _Static_assert(offsetof(struct cash_ctrl, rpc_state) == 0x70, "offset rpc_state");
+_Static_assert(offsetof(struct cash_ctrl, clear_sysui) == 0x74, "offset clear_sysui");
+_Static_assert(offsetof(struct cash_ctrl, orig_sysui) == 0x78, "offset orig_sysui");

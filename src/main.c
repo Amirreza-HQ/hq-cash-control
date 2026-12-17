@@ -28,6 +28,7 @@
 #include "ime_keypad.h"
 #include "klock.h"
 #include "pad_hook_cave.h"
+#include "sysui_hook_cave.h"
 
 int sceKernelSendNotificationRequest(int device, void *req, size_t size, int blocking);
 
@@ -536,7 +537,12 @@ static void set_ctrl_active(int active, uint32_t mask_buttons, uint8_t mask_lsti
     c.pulse_left     = 0u;
     c.pulse_ack      = c.pulse_req;
     c.rpc_state      = CASH_RPC_IDLE;
+    c.clear_sysui    = 0u;
     (void)wr(CASH_GAME_BASE + CASH_CTRL_RVA, &c, sizeof c);
+}
+
+static void set_ctrl_clear_sysui(uint32_t v) {
+    (void)wr(CASH_GAME_BASE + CASH_CTRL_RVA + offsetof(struct cash_ctrl, clear_sysui), &v, 4);
 }
 
 static void set_ctrl_mask(uint32_t mask_buttons, uint8_t mask_lstick) {
@@ -888,6 +894,102 @@ static int install_pad_hook(const struct cash_cfg *cfg) {
     return 1;
 }
 
+static int install_sysui_hook(void) {
+    static const char *const sys_libs[] = { "libSceSystemService.sprx" };
+    uint64_t orig = sym_in_game(sys_libs, 1, "sceSystemServiceGetStatus");
+    if (!orig) {
+        L("sysui: sceSystemServiceGetStatus not resolved");
+        return 0;
+    }
+
+    const uint64_t ctrl_addr = CASH_GAME_BASE + CASH_CTRL_RVA;
+    struct cash_ctrl ctrl;
+    memset(&ctrl, 0, sizeof ctrl);
+    if (!rd(ctrl_addr, &ctrl, sizeof ctrl) || ctrl.magic != CASH_MAGIC)
+        return 0;
+
+    static uint64_t got_buf[CASH_GOT_SCAN_LEN / 8u];
+    if (!rd(CASH_GAME_BASE + CASH_GOT_SCAN_RVA, got_buf, sizeof got_buf)) {
+        L("sysui: GOT scan unreadable");
+        return 0;
+    }
+
+    uint64_t got_addr = 0;
+    for (size_t i = 0; i < sizeof got_buf / sizeof got_buf[0]; i++) {
+        uint64_t val = got_buf[i];
+        uint64_t slot = CASH_GAME_BASE + CASH_GOT_SCAN_RVA + (uint64_t)i * 8ULL;
+        if (val == orig) {
+            got_addr = slot;
+            break;
+        }
+        if (val >= CASH_GAME_BASE + CASH_CA_LO &&
+            val + SYSUI_HOOK_LEN <= CASH_GAME_BASE + CASH_CA_HI) {
+            unsigned char existing[512];
+            if (SYSUI_HOOK_LEN <= sizeof existing &&
+                rd(val, existing, SYSUI_HOOK_LEN) &&
+                cash_cave_matches(existing, SYSUI_HOOK_CAVE, SYSUI_HOOK_LEN,
+                                  SYSUI_HOOK_REL_OFF, SYSUI_HOOK_REL_ADDEND,
+                                  val, ctrl_addr)) {
+                (void)wr(ctrl_addr + offsetof(struct cash_ctrl, orig_sysui), &orig, 8);
+                set_ctrl_clear_sysui(0u);
+                L("sysui: reattached existing cave at 0x%llx (got=0x%llx orig=0x%llx)",
+                  (unsigned long long)val, (unsigned long long)slot, (unsigned long long)orig);
+                return 1;
+            }
+            if (ctrl.orig_sysui == orig) {
+                got_addr = slot;
+                L("sysui: updating stale cave by restoring orig_sysui 0x%llx", (unsigned long long)orig);
+                if (!wr_prot(got_addr, &orig, 8)) return 0;
+                usleep(50000);
+                break;
+            }
+        }
+    }
+
+    if (!got_addr) {
+        L("sysui: GOT slot not found for 0x%llx", (unsigned long long)orig);
+        return 0;
+    }
+
+    unsigned char area[CASH_CA_SPAN];
+    if (!rd(CASH_GAME_BASE + CASH_CA_LO, area, sizeof area)) {
+        L("sysui: code padding unreadable");
+        return 0;
+    }
+    uint64_t cave_rva = cash_find_free_cave(area, SYSUI_HOOK_LEN, 0, 16);
+    if (!cave_rva) {
+        L("sysui: no free .text padding for %u bytes", (unsigned)SYSUI_HOOK_LEN);
+        return 0;
+    }
+
+    const uint64_t cave_addr = CASH_GAME_BASE + cave_rva;
+    unsigned char patched[512], verify[512];
+    if (!cash_patch_cave(patched, SYSUI_HOOK_CAVE, SYSUI_HOOK_LEN,
+                         SYSUI_HOOK_REL_OFF, SYSUI_HOOK_REL_ADDEND,
+                         cave_addr, ctrl_addr)) {
+        L("sysui: cave relocation out of range");
+        return 0;
+    }
+    if (!wr_prot(cave_addr, patched, SYSUI_HOOK_LEN) ||
+        !rd(cave_addr, verify, SYSUI_HOOK_LEN) ||
+        memcmp(patched, verify, SYSUI_HOOK_LEN) != 0) {
+        L("sysui: cave write/verify failed at 0x%llx", (unsigned long long)cave_addr);
+        return 0;
+    }
+
+    set_ctrl_clear_sysui(0u);
+    if (!wr(ctrl_addr + offsetof(struct cash_ctrl, orig_sysui), &orig, 8) ||
+        !wr_prot(got_addr, &cave_addr, 8)) {
+        L("sysui: failed patching GOT at 0x%llx", (unsigned long long)got_addr);
+        return 0;
+    }
+
+    L("sysui: installed at 0x%llx (%u bytes), got=0x%llx, orig=0x%llx",
+      (unsigned long long)cave_addr, (unsigned)SYSUI_HOOK_LEN,
+      (unsigned long long)got_addr, (unsigned long long)orig);
+    return 1;
+}
+
 struct class_addrs {
     uint64_t vm_heap;
     uint64_t vm_size;
@@ -1089,7 +1191,8 @@ static int try_read_screen_at(const struct class_addrs *ca, enum cash_screen_kin
 }
 
 static int scan_for_screen(const struct class_addrs *ca, struct cash_screen *out,
-                           enum cash_screen_kind *prearm_out, char *rej, size_t rej_cap) {
+                           enum cash_screen_kind *prearm_out, int *stash_present_out,
+                           char *rej, size_t rej_cap) {
     static unsigned char page[16384u];
     uint64_t atm_c[8];
     uint64_t bm_c[16];
@@ -1099,6 +1202,7 @@ static int scan_for_screen(const struct class_addrs *ca, struct cash_screen *out
 
     if (rej && rej_cap) rej[0] = 0;
     if (prearm_out) *prearm_out = SCREEN_NONE;
+    if (stash_present_out) *stash_present_out = 0;
 
     for (uint64_t off = 0; off < ca->vm_size; off += sizeof page) {
         size_t todo = (size_t)((ca->vm_size - off < sizeof page) ? (ca->vm_size - off) : sizeof page);
@@ -1126,6 +1230,9 @@ static int scan_for_screen(const struct class_addrs *ca, struct cash_screen *out
     if (prearm_out) {
         if (n_bmc > 0) *prearm_out = SCREEN_BUCKME;
         else if (n_atmc > 0) *prearm_out = SCREEN_ATM;
+    }
+    if (stash_present_out) {
+        *stash_present_out = (n_stashc > 0) ? 1 : 0;
     }
 
     for (int i = n_atmc - 1; i >= 0; i--) {
@@ -1198,6 +1305,7 @@ int main(void) {
 
         struct ime_ctx ime;
         ime_setup(&ime);
+        (void)install_sysui_hook();
 
         struct class_addrs ca;
         memset(&ca, 0, sizeof ca);
@@ -1251,6 +1359,7 @@ int main(void) {
                     ime_open = 0;
                 }
                 ime_has_pending = 0;
+                set_ctrl_clear_sysui(0u);
                 set_ctrl_pulse_reads(1u);
                 prompts_restore_all(&pm);
                 set_ctrl_active(0, BTN_MASK_DEFAULT, (uint8_t)cfg.lock_lstick);
@@ -1296,8 +1405,9 @@ int main(void) {
 
                 struct cash_screen found;
                 enum cash_screen_kind prearm = SCREEN_NONE;
+                int stash_present = 0;
                 char rej[160];
-                if (scan_for_screen(&ca, &found, &prearm, rej, sizeof rej)) {
+                if (scan_for_screen(&ca, &found, &prearm, &stash_present, rej, sizeof rej)) {
                     active_scr = found;
                     is_active = 1;
                     miss_count = 0;
@@ -1320,6 +1430,7 @@ int main(void) {
                       : (found.atm_mode == 2 ? "ATM Deposit" : "ATM Withdraw"),
                       (int)found.amount, (int)found.min_val, (int)found.max_val, (int)found.base_unit);
                 } else {
+                    prompts_set_stash(&pm, stash_present, &cfg, keypad_on);
                     prompts_set_adjust(&pm, prearm, &cfg, keypad_on);
                     if (have_ctrl)
                         update_status((int)g_pid, 0, SCREEN_NONE, mv_l, mv_a, ime.ready, st_c.total_calls, st_c.total_pulses, rej[0] ? rej : "none");
@@ -1342,6 +1453,7 @@ int main(void) {
                 }
                 ime_has_pending = 0;
                 ime_wait_release = 0;
+                set_ctrl_clear_sysui(0u);
                 set_ctrl_pulse_reads(1u);
                 prompts_set_stash(&pm, 0, &cfg, 0);
                 prompts_set_adjust(&pm, SCREEN_NONE, &cfg, 0);
@@ -1405,6 +1517,7 @@ int main(void) {
                             cash_ime_parse_amount(mem.input_buf, sizeof mem.input_buf / sizeof mem.input_buf[0],
                                                   live.min_val, live.max_val, &typed)) {
                             set_ctrl_mask(BTN_MASK_ALL_CLEAR, 1);
+                            set_ctrl_clear_sysui(1u);
                             set_ctrl_pulse_reads(2u);
                             ime_has_pending = 1;
                             ime_pending_amt = typed;
@@ -1427,6 +1540,7 @@ int main(void) {
                                 ((ime_pending_amt > live.amount && !live.can_inc) ||
                                  (ime_pending_amt < live.amount && !live.can_dec));
                 if (live.amount == ime_pending_amt || hit_bound) {
+                    set_ctrl_clear_sysui(0u);
                     set_ctrl_pulse_reads(1u);
                     L("ime: landed on $%d (want=$%d tries=%d dt=%llums)",
                       (int)live.amount, (int)ime_pending_amt, ime_pending_tries,
@@ -1435,6 +1549,7 @@ int main(void) {
                     ime_wait_release = 1;
                     ime_cooldown_until = t + 60ULL;
                 } else if (t >= ime_apply_deadline_ms) {
+                    set_ctrl_clear_sysui(0u);
                     set_ctrl_pulse_reads(1u);
                     L("ime: apply timeout (want=$%d cur=$%d dt=%llums)",
                       (int)ime_pending_amt, (int)live.amount, (unsigned long long)(t - ime_closed_ms));

@@ -7,6 +7,7 @@
 #include "cash_ctrl.h"
 #include "cave_find.h"
 #include "pad_hook_cave.h"
+#include "sysui_hook_cave.h"
 
 struct fake_pad_state {
     int32_t  rc;
@@ -42,7 +43,20 @@ static int64_t fake_rpc_sum(uint64_t a, uint64_t b) {
     return (int64_t)(a * 3ULL + b);
 }
 
+static int32_t g_sysui_rc = 0;
+
+static int32_t fake_orig_sysui(uint8_t *st) {
+    if (g_sysui_rc != 0) return g_sysui_rc;
+    if (st) {
+        st[0] = 0x11; st[1] = 0x22; st[2] = 0x33; st[3] = 0x44;
+        st[4] = 1;    /* is_system_ui_overlaid = 1 */
+        st[5] = 0x55; st[6] = 0x66; st[7] = 0x77;
+    }
+    return 0;
+}
+
 typedef int32_t (*pad_hook_fn)(int32_t handle, uint8_t *data);
+typedef int32_t (*sysui_hook_fn)(uint8_t *status);
 
 int main(void) {
     unsigned char *page = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
@@ -194,7 +208,32 @@ int main(void) {
     memcpy(&out_btn, buf, 4);
     assert(out_btn == BTN_RIGHT);
 
+    /* 10. sysui_hook clears is_system_ui_overlaid (byte 4) only when clear_sysui != 0 */
+    unsigned char *sys_mem = page + 2048;
+    ctrl->orig_sysui = (uint64_t)(uintptr_t)&fake_orig_sysui;
+    ctrl->clear_sysui = 0;
+    assert(cash_patch_cave(sys_mem, SYSUI_HOOK_CAVE, SYSUI_HOOK_LEN,
+                           SYSUI_HOOK_REL_OFF, SYSUI_HOOK_REL_ADDEND,
+                           (uint64_t)(uintptr_t)sys_mem,
+                           (uint64_t)(uintptr_t)ctrl) == 1);
+    sysui_hook_fn sysui = (sysui_hook_fn)(uintptr_t)sys_mem;
+
+    uint8_t st[16];
+    memset(st, 0, sizeof st);
+    g_sysui_rc = 0;
+    assert(sysui(st) == 0);
+    assert(st[4] == 1 && st[0] == 0x11 && st[5] == 0x55);
+
+    ctrl->clear_sysui = 1;
+    memset(st, 0, sizeof st);
+    assert(sysui(st) == 0);
+    assert(st[4] == 0 && st[0] == 0x11 && st[3] == 0x44 && st[5] == 0x55 && st[7] == 0x77);
+
+    assert(sysui(NULL) == 0);
+    g_sysui_rc = -2;
+    assert(sysui(st) == -2);
+
     munmap(page, 4096);
-    printf("pad_hook ok (%u bytes cave)\n", PAD_HOOK_LEN);
+    printf("pad_hook ok (%u + %u bytes caves)\n", PAD_HOOK_LEN, SYSUI_HOOK_LEN);
     return 0;
 }

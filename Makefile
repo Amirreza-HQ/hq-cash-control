@@ -13,7 +13,9 @@ PYTHON     ?= python3
 
 TARGET     := hq-cash-control.elf
 PS5_CAVE_H := build/ps5/pad_hook_cave.h
+PS5_SYSUI_H := build/ps5/sysui_hook_cave.h
 TST_CAVE_H := build/test/pad_hook_cave.h
+TST_SYSUI_H := build/test/sysui_hook_cave.h
 
 .PHONY: all test clean
 
@@ -26,7 +28,14 @@ build/ps5/pad_hook.o: src/cave/pad_hook.S
 $(PS5_CAVE_H): build/ps5/pad_hook.o tools/gen_cave.py
 	$(PYTHON) tools/gen_cave.py $< $@
 
-$(TARGET): src/main.c src/klock.c src/klock.h src/version.h src/cash_ctrl.h src/cave_find.h src/repeater.h src/screen_detect.h src/prompts.h src/ime_keypad.h $(PS5_CAVE_H)
+build/ps5/sysui_hook.o: src/cave/sysui_hook.S
+	mkdir -p build/ps5
+	$(CC) -target x86_64-sie-ps5 -fno-pic -fno-pie -c $< -o $@
+
+$(PS5_SYSUI_H): build/ps5/sysui_hook.o tools/gen_cave.py
+	$(PYTHON) tools/gen_cave.py $< $@ SYSUI_HOOK
+
+$(TARGET): src/main.c src/klock.c src/klock.h src/version.h src/cash_ctrl.h src/cave_find.h src/repeater.h src/screen_detect.h src/prompts.h src/ime_keypad.h $(PS5_CAVE_H) $(PS5_SYSUI_H)
 	$(CC) $(CFLAGS) -Isrc -Ibuild/ps5 -o $@ src/main.c src/klock.c -lkernel_sys -lpthread -lkernel
 
 T := build/test
@@ -37,6 +46,13 @@ build/test/pad_hook.o: src/cave/pad_hook.S
 
 $(TST_CAVE_H): build/test/pad_hook.o tools/gen_cave.py
 	$(PYTHON) tools/gen_cave.py $< $@
+
+build/test/sysui_hook.o: src/cave/sysui_hook.S
+	mkdir -p $(T)
+	$(HOSTCC) -fno-pic -fno-pie -c $< -o $@
+
+$(TST_SYSUI_H): build/test/sysui_hook.o tools/gen_cave.py
+	$(PYTHON) tools/gen_cave.py $< $@ SYSUI_HOOK
 
 $(T)/repeater: tests/repeater_test.c src/repeater.h src/cash_ctrl.h | $(T)
 	$(HOSTCC) $(HOSTCFLAGS) -Isrc -o $@ $<
@@ -50,7 +66,7 @@ $(T)/prompts: tests/prompts_test.c src/prompts.h src/repeater.h src/screen_detec
 $(T)/cave_find: tests/cave_find_test.c src/cave_find.h | $(T)
 	$(HOSTCC) $(HOSTCFLAGS) -Isrc -o $@ $<
 
-$(T)/pad_hook: tests/pad_hook_test.c src/cash_ctrl.h src/cave_find.h $(TST_CAVE_H) | $(T)
+$(T)/pad_hook: tests/pad_hook_test.c src/cash_ctrl.h src/cave_find.h $(TST_CAVE_H) $(TST_SYSUI_H) | $(T)
 	$(HOSTCC) $(HOSTCFLAGS) -fno-sanitize=function -Isrc -Ibuild/test -o $@ $<
 
 $(T)/ime_keypad: tests/ime_keypad_test.c src/ime_keypad.h src/prompts.h src/repeater.h src/screen_detect.h src/cash_ctrl.h | $(T)
