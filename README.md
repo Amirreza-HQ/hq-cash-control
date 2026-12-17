@@ -29,7 +29,7 @@ In vanilla GTA VI, every money transfer screen — ATMs, the BuckMe phone app, a
 **HQ Cash Control** reworks that entire interaction into a clean, predictable 3-tier linear control system with built-in UI prompts so it feels native to the game:
 
 - **Full money-menu coverage:** Reworks **ATMs** (Withdraw & Deposit), the **BuckMe** phone app (*Buck Yourself*), and **Jason's Stash** (Withdraw & Deposit).
-- **Exact numeric keypad entry:** Press `△` on **ATMs** or **Jason's Stash** to open the native PS5 numeric keypad and type any exact dollar amount directly, automatically clamped to your valid min/max balance.
+- **Exact numeric keypad entry *(New in v1.1.0)*:** Press `△` on **ATMs** or **Jason's Stash** to open the native PS5 numeric keypad and type any exact dollar amount directly, automatically clamped to your valid min/max balance.
 - **Predictable linear pacing:** Tap for an exact single step, or hold for a brief initial pause followed by a steady, constant repeat rate with zero exponential drift.
 - **Native on-screen prompts:** Renders matching DualSense button hints directly through GTA VI's own UI text system in both SDR and HDR at any resolution.
 - **Run anytime with zero payload ordering:** Send it before launching GTA VI or while already in-game. Sending a newer `.elf` replaces the running instance without restarting the game.
@@ -44,6 +44,8 @@ In vanilla GTA VI, every money transfer screen — ATMs, the BuckMe phone app, a
   <br>
   <sub><b>Live Demo</b> — stepping smoothly across $1,000, $100, and $1 tiers with zero exponential overshoot</sub>
 </p>
+
+> **New in v1.1.0:** Press `△` on **ATMs** or **Jason's Stash** to open the native PS5 numeric keypad and type any exact amount directly (PS5's built-in screen capture automatically hides system keypad overlays for privacy, so it isn't shown in the clip above).
 
 <br>
 
