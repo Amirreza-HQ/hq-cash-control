@@ -568,6 +568,7 @@ static uint32_t active_mask_for_screen(enum cash_screen_kind kind, int keypad_on
 struct ime_ctx {
     uint64_t remote_mem;
     int32_t  user_id;
+    int      has_user;
     uint64_t fn_init;
     uint64_t fn_get_status;
     uint64_t fn_get_result;
@@ -593,7 +594,7 @@ static int game_rpc(uint64_t fn, uint64_t arg0, uint64_t arg1, int64_t *ret_out)
     uint32_t req = CASH_RPC_REQ;
     if (!wr(ctrl_addr + offsetof(struct cash_ctrl, rpc_state), &req, 4)) return 0;
 
-    for (int i = 0; i < 250; i++) {
+    for (int i = 0; i < 500; i++) {
         uint32_t st = 0;
         if (rd(ctrl_addr + offsetof(struct cash_ctrl, rpc_state), &st, 4) && st == CASH_RPC_DONE) {
             int64_t ret = 0;
@@ -604,6 +605,18 @@ static int game_rpc(uint64_t fn, uint64_t arg0, uint64_t arg1, int64_t *ret_out)
             return 1;
         }
         usleep(2000);
+    }
+
+    uint32_t st = 0;
+    if (rd(ctrl_addr + offsetof(struct cash_ctrl, rpc_state), &st, 4)) {
+        uint32_t idle = CASH_RPC_IDLE;
+        if (st == CASH_RPC_REQ) {
+            uint64_t zero = 0ULL;
+            (void)wr(ctrl_addr + offsetof(struct cash_ctrl, rpc_fn), &zero, 8);
+            (void)wr(ctrl_addr + offsetof(struct cash_ctrl, rpc_state), &idle, 4);
+        } else if (st == CASH_RPC_DONE) {
+            (void)wr(ctrl_addr + offsetof(struct cash_ctrl, rpc_state), &idle, 4);
+        }
     }
     return 0;
 }
@@ -627,40 +640,45 @@ static void ime_resolve_syms(struct ime_ctx *ime) {
     ime->fn_abort      = sym_in_game(imedlg_libs, 1, "sceImeDialogAbort");
 }
 
-static void ime_setup(struct ime_ctx *ime) {
-    memset(ime, 0, sizeof *ime);
+static int ime_setup(struct ime_ctx *ime, int log_fail) {
+    if (ime->ready) return 1;
     static const char *const libc_libs[]   = { "libSceLibcInternal.sprx", "libc.prx", "libSceLibcInternal.prx" };
     static const char *const user_libs[]   = { "libSceUserService.sprx" };
     static const char *const cdlg_libs[]   = { "libSceCommonDialog.sprx" };
     static const char *const sysmod_libs[] = { "libSceSysmodule.sprx" };
 
-    uint64_t fn_malloc = sym_in_game(libc_libs, 3, "malloc");
-    if (!fn_malloc) {
-        L("ime: disabled (malloc missing)");
-        return;
+    if (!ime->remote_mem) {
+        uint64_t fn_malloc = sym_in_game(libc_libs, 3, "malloc");
+        if (!fn_malloc) {
+            if (log_fail) L("ime: disabled (malloc missing)");
+            return 0;
+        }
+        int64_t mem_ptr = 0;
+        if (!game_rpc(fn_malloc, 4096ULL, 0ULL, &mem_ptr) || (uint64_t)mem_ptr < 0x10000ULL) {
+            if (log_fail) L("ime: disabled (malloc rpc failed, ret=0x%llx)", (unsigned long long)mem_ptr);
+            return 0;
+        }
+        ime->remote_mem = (uint64_t)mem_ptr;
     }
-    int64_t mem_ptr = 0;
-    if (!game_rpc(fn_malloc, 4096ULL, 0ULL, &mem_ptr) || (uint64_t)mem_ptr < 0x10000ULL) {
-        L("ime: disabled (malloc rpc failed, ret=0x%llx)", (unsigned long long)mem_ptr);
-        return;
-    }
-    ime->remote_mem = (uint64_t)mem_ptr;
 
-    uint64_t fn_user = sym_in_game(user_libs, 1, "sceUserServiceGetInitialUser");
-    if (!fn_user) fn_user = sym_in_game(user_libs, 1, "sceUserServiceGetForegroundUser");
-    if (!fn_user) {
-        L("ime: disabled (UserService symbol missing)");
-        return;
+    if (!ime->has_user) {
+        uint64_t fn_user = sym_in_game(user_libs, 1, "sceUserServiceGetInitialUser");
+        if (!fn_user) fn_user = sym_in_game(user_libs, 1, "sceUserServiceGetForegroundUser");
+        if (!fn_user) {
+            if (log_fail) L("ime: disabled (UserService symbol missing)");
+            return 0;
+        }
+        int64_t urc = -1;
+        int32_t uid = 0;
+        if (!game_rpc(fn_user, ime->remote_mem + offsetof(struct cash_ime_mem, user_id), 0ULL, &urc) ||
+            !rd(ime->remote_mem + offsetof(struct cash_ime_mem, user_id), &uid, 4) ||
+            (int32_t)urc != 0) {
+            if (log_fail) L("ime: disabled (get user failed rc=0x%x uid=0x%x)", (unsigned)(uint32_t)urc, (unsigned)uid);
+            return 0;
+        }
+        ime->user_id = uid;
+        ime->has_user = 1;
     }
-    int64_t urc = -1;
-    int32_t uid = 0;
-    if (!game_rpc(fn_user, ime->remote_mem + offsetof(struct cash_ime_mem, user_id), 0ULL, &urc) ||
-        !rd(ime->remote_mem + offsetof(struct cash_ime_mem, user_id), &uid, 4) ||
-        (int32_t)urc != 0) {
-        L("ime: disabled (get user failed rc=0x%x uid=0x%x)", (unsigned)(uint32_t)urc, (unsigned)uid);
-        return;
-    }
-    ime->user_id = uid;
 
     uint64_t fn_cdlg = sym_in_game(cdlg_libs, 1, "sceCommonDialogInitialize");
     if (fn_cdlg) {
@@ -682,14 +700,17 @@ static void ime_setup(struct ime_ctx *ime) {
     }
 
     if (!ime->fn_init || !ime->fn_get_status || !ime->fn_get_result || !ime->fn_term) {
-        L("ime: disabled (init=%llx status=%llx result=%llx term=%llx)",
-          (unsigned long long)ime->fn_init, (unsigned long long)ime->fn_get_status,
-          (unsigned long long)ime->fn_get_result, (unsigned long long)ime->fn_term);
-        return;
+        if (log_fail) {
+            L("ime: disabled (init=%llx status=%llx result=%llx term=%llx)",
+              (unsigned long long)ime->fn_init, (unsigned long long)ime->fn_get_status,
+              (unsigned long long)ime->fn_get_result, (unsigned long long)ime->fn_term);
+        }
+        return 0;
     }
 
     ime->ready = 1;
     L("ime: ready (user=0x%x mem=0x%llx)", (unsigned)ime->user_id, (unsigned long long)ime->remote_mem);
+    return 1;
 }
 
 static void apply_amount_delta(const struct cash_screen *live, struct cash_ctrl *ctrl,
@@ -1311,7 +1332,7 @@ int main(void) {
         }
 
         struct ime_ctx ime;
-        ime_setup(&ime);
+        memset(&ime, 0, sizeof ime);
         (void)install_sysui_hook();
 
         struct class_addrs ca;
@@ -1332,7 +1353,15 @@ int main(void) {
 
         struct prompt_mgr pm;
         prompts_init(&pm);
+        struct cash_ctrl init_c;
+        if (cfg.enable_keypad &&
+            rd(CASH_GAME_BASE + CASH_CTRL_RVA, &init_c, sizeof init_c) &&
+            init_c.magic == CASH_MAGIC && init_c.total_calls > 0) {
+            (void)ime_setup(&ime, 1);
+        }
         prompts_apply_static(&pm, &cfg, ime.ready && cfg.enable_keypad);
+        uint64_t ime_next_retry_ms = 0;
+        int ime_fail_logged = 0;
 
         struct cash_screen active_scr;
         memset(&active_scr, 0, sizeof active_scr);
@@ -1389,6 +1418,21 @@ int main(void) {
 
                 struct cash_ctrl st_c;
                 int have_ctrl = rd(CASH_GAME_BASE + CASH_CTRL_RVA, &st_c, sizeof st_c) && st_c.magic == CASH_MAGIC;
+
+                if (!ime.ready && cfg.enable_keypad && have_ctrl && st_c.total_calls > 0) {
+                    uint64_t now = now_ms();
+                    if (now >= ime_next_retry_ms) {
+                        if (ime_setup(&ime, !ime_fail_logged)) {
+                            keypad_on = 1;
+                            prompts_apply_static(&pm, &cfg, keypad_on);
+                            update_status((int)g_pid, 0, SCREEN_NONE, mv_l, mv_a, ime.ready,
+                                          st_c.total_calls, st_c.total_pulses, "none");
+                        } else {
+                            ime_fail_logged = 1;
+                            ime_next_retry_ms = now + 2000ULL;
+                        }
+                    }
+                }
 
                 if (++health_ticks >= 8) {
                     health_ticks = 0;
