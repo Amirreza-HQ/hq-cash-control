@@ -342,6 +342,7 @@ struct prompt_mgr {
     int                   bank_ok;
     enum cash_screen_kind adj_kind;
     int                   adj_show_type;
+    int                   stash_active;
 };
 
 static void prompt_write_slot(struct prompt_slot *s, const char *text) {
@@ -413,6 +414,27 @@ static void prompts_init(struct prompt_mgr *pm) {
     L("prompts: ready (atm=%d/2 stash=%d/2 buckme=%d/4 adjust=%d/2)", atm_ok, stash_ok, bm_ok, adj_ok);
 }
 
+static void prompts_set_stash(struct prompt_mgr *pm, int active, const struct cash_cfg *cfg) {
+    if (!pm->bank_ok) return;
+    if (!cfg || !cfg->show_prompts) active = 0;
+    active = active ? 1 : 0;
+    if (active == pm->stash_active) return;
+
+    if (!active) {
+        prompt_restore_slot(&pm->slots[PSLOT_STASH_MIN_W]);
+        prompt_restore_slot(&pm->slots[PSLOT_STASH_MIN_G]);
+        pm->stash_active = 0;
+        return;
+    }
+
+    char buf[CASH_PROMPT_STASH_CAP];
+    if (cash_prompt_stash_min(buf, sizeof buf, 0, cfg) > 0)
+        prompt_write_slot(&pm->slots[PSLOT_STASH_MIN_W], buf);
+    if (cash_prompt_stash_min(buf, sizeof buf, 1, cfg) > 0)
+        prompt_write_slot(&pm->slots[PSLOT_STASH_MIN_G], buf);
+    pm->stash_active = 1;
+}
+
 static void prompts_apply_static(struct prompt_mgr *pm, const struct cash_cfg *cfg, int show_type) {
     if (!pm->bank_ok) return;
     if (!cfg->show_prompts) {
@@ -420,6 +442,7 @@ static void prompts_apply_static(struct prompt_mgr *pm, const struct cash_cfg *c
             prompt_restore_slot(&pm->slots[i]);
         pm->adj_kind = SCREEN_NONE;
         pm->adj_show_type = 0;
+        pm->stash_active = 0;
         return;
     }
     char buf[CASH_PROMPT_CAP];
@@ -427,10 +450,7 @@ static void prompts_apply_static(struct prompt_mgr *pm, const struct cash_cfg *c
         prompt_write_slot(&pm->slots[PSLOT_ATM_W], buf);
     if (cash_prompt_atm_subtitle_ex(buf, sizeof buf, 1, cfg, show_type) > 0)
         prompt_write_slot(&pm->slots[PSLOT_ATM_D], buf);
-    if (cash_prompt_stash_min(buf, sizeof buf, 0, cfg) > 0)
-        prompt_write_slot(&pm->slots[PSLOT_STASH_MIN_W], buf);
-    if (cash_prompt_stash_min(buf, sizeof buf, 1, cfg) > 0)
-        prompt_write_slot(&pm->slots[PSLOT_STASH_MIN_G], buf);
+    prompts_set_stash(pm, 0, cfg);
     if (cash_prompt_buckme_goal(buf, sizeof buf, "Goal ~1$~K", cfg) > 0)
         prompt_write_slot(&pm->slots[PSLOT_BM_K], buf);
     if (cash_prompt_buckme_goal(buf, sizeof buf, "Goal ~1$~M", cfg) > 0)
@@ -482,6 +502,8 @@ static void prompts_restore_all(struct prompt_mgr *pm) {
     for (int i = 0; i < PSLOT_COUNT; i++)
         prompt_restore_slot(&pm->slots[i]);
     pm->adj_kind = SCREEN_NONE;
+    pm->adj_show_type = 0;
+    pm->stash_active = 0;
 }
 
 static void set_ctrl_active(int active, uint32_t mask_buttons, uint8_t mask_lstick) {
@@ -608,7 +630,8 @@ static void ime_setup(struct ime_ctx *ime) {
     uint64_t fn_cdlg = sym_in_game(cdlg_libs, 1, "sceCommonDialogInitialize");
     if (fn_cdlg) {
         int64_t crc = 0;
-        if (game_rpc(fn_cdlg, 0ULL, 0ULL, &crc) && crc != 0 && (uint32_t)crc != 0x80B80004u)
+        if (game_rpc(fn_cdlg, 0ULL, 0ULL, &crc) && crc != 0 &&
+            (uint32_t)crc != 0x80B80002u && (uint32_t)crc != 0x80B80004u)
             L("ime: sceCommonDialogInitialize returned 0x%x", (unsigned)(uint32_t)crc);
     }
 
@@ -1178,9 +1201,15 @@ int main(void) {
         uint64_t last_pulse_done_ms = 0;
         int pulse_was_busy = 0;
         int ime_open = 0;
+        int ime_has_pending = 0;
+        int32_t ime_pending_amt = 0;
+        int ime_pending_tries = 0;
         int ime_wait_release = 0;
         int tri_was_down = 0;
         uint64_t ime_last_poll_ms = 0;
+        uint64_t ime_apply_after_ms = 0;
+        uint64_t ime_last_try_ms = 0;
+        uint64_t ime_apply_deadline_ms = 0;
         uint64_t ime_cooldown_until = 0;
 
         for (;;) {
@@ -1191,6 +1220,7 @@ int main(void) {
                     if (ime.fn_term)  (void)game_rpc(ime.fn_term, 0ULL, 0ULL, &dummy);
                     ime_open = 0;
                 }
+                ime_has_pending = 0;
                 prompts_restore_all(&pm);
                 set_ctrl_active(0, BTN_MASK_DEFAULT, (uint8_t)cfg.lock_lstick);
                 goto exit_clean;
@@ -1243,9 +1273,11 @@ int main(void) {
                     last_pulse_done_ms = 0;
                     pulse_was_busy = 0;
                     ime_open = 0;
+                    ime_has_pending = 0;
                     ime_wait_release = 0;
                     tri_was_down = 0;
                     cash_repeater_reset(&rep);
+                    prompts_set_stash(&pm, found.kind == SCREEN_STASH, &cfg);
                     prompts_set_adjust(&pm, found.kind, &cfg, keypad_on);
                     uint32_t amask = found.kind == SCREEN_STASH ? BTN_MASK_STASH
                                    : (found.kind == SCREEN_ATM && keypad_on) ? BTN_MASK_ATM
@@ -1279,7 +1311,10 @@ int main(void) {
                     if (ime.fn_term)  (void)game_rpc(ime.fn_term, 0ULL, 0ULL, &dummy);
                     ime_open = 0;
                 }
+                ime_has_pending = 0;
                 ime_wait_release = 0;
+                prompts_set_stash(&pm, 0, &cfg);
+                prompts_set_adjust(&pm, SCREEN_NONE, &cfg, 0);
                 set_ctrl_active(0, BTN_MASK_DEFAULT, (uint8_t)cfg.lock_lstick);
                 is_active = 0;
                 miss_count = 0;
@@ -1327,8 +1362,6 @@ int main(void) {
                         (void)game_rpc(ime.fn_term, 0ULL, 0ULL, &trc);
 
                         ime_open = 0;
-                        ime_wait_release = 1;
-                        ime_cooldown_until = t + 300ULL;
 
                         char asc[32];
                         cash_utf16_to_ascii(asc, sizeof asc, mem.input_buf, sizeof mem.input_buf / sizeof mem.input_buf[0]);
@@ -1336,15 +1369,44 @@ int main(void) {
                           (long long)st, (unsigned)mem.result.endstatus, asc,
                           (unsigned)(uint32_t)rrc, (unsigned)(uint32_t)trc);
 
-                        if (mem_ok && mem.result.endstatus == CASH_IME_END_OK) {
-                            int32_t typed = 0;
-                            if (cash_ime_parse_amount(mem.input_buf, sizeof mem.input_buf / sizeof mem.input_buf[0],
-                                                      live.min_val, live.max_val, &typed)) {
-                                L("ime: applying typed amount $%d (cur=$%d)", (int)typed, (int)live.amount);
-                                apply_amount_delta(&live, &ctrl, typed - live.amount, &pulse_was_busy);
-                            }
+                        int32_t typed = 0;
+                        if (mem_ok && mem.result.endstatus == CASH_IME_END_OK &&
+                            cash_ime_parse_amount(mem.input_buf, sizeof mem.input_buf / sizeof mem.input_buf[0],
+                                                  live.min_val, live.max_val, &typed)) {
+                            ime_has_pending = 1;
+                            ime_pending_amt = typed;
+                            ime_pending_tries = 0;
+                            ime_apply_after_ms = t + 220ULL;
+                            ime_last_try_ms = 0;
+                            ime_apply_deadline_ms = t + 2000ULL;
+                        } else {
+                            ime_wait_release = 1;
+                            ime_cooldown_until = t + 300ULL;
                         }
                     }
+                }
+                usleep(4000);
+                continue;
+            }
+
+            if (ime_has_pending) {
+                if (live.amount == ime_pending_amt) {
+                    L("ime: landed on $%d (tries=%d)", (int)ime_pending_amt, ime_pending_tries);
+                    ime_has_pending = 0;
+                    ime_wait_release = 1;
+                    ime_cooldown_until = t + 200ULL;
+                } else if (t >= ime_apply_deadline_ms) {
+                    L("ime: apply timeout (want=$%d cur=$%d)", (int)ime_pending_amt, (int)live.amount);
+                    ime_has_pending = 0;
+                    ime_wait_release = 1;
+                    ime_cooldown_until = t + 200ULL;
+                } else if (t >= ime_apply_after_ms && !pulse_busy &&
+                           (ime_last_try_ms == 0 || t - ime_last_try_ms >= 90ULL)) {
+                    ime_pending_tries++;
+                    ime_last_try_ms = t;
+                    L("ime: applying typed amount $%d (cur=$%d try=%d)",
+                      (int)ime_pending_amt, (int)live.amount, ime_pending_tries);
+                    apply_amount_delta(&live, &ctrl, ime_pending_amt - live.amount, &pulse_was_busy);
                 }
                 usleep(4000);
                 continue;
