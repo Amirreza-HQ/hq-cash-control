@@ -1,7 +1,7 @@
 <h1 align="center">HQ Cash Control</h1>
 
 <p align="center">
-  A complete rework of GTA VI's cash-picking controls on PS5 — linear 3-tier stepping and native DualSense prompts for ATMs, BuckMe, and Jason's Stash.
+  A complete rework of GTA VI's cash-picking controls on PS5 — linear 3-tier stepping, native PS5 numeric keypad entry, and DualSense prompts for ATMs, BuckMe, and Jason's Stash.
 </p>
 
 <p align="center">
@@ -29,6 +29,7 @@ In vanilla GTA VI, every money transfer screen — ATMs, the BuckMe phone app, a
 **HQ Cash Control** reworks that entire interaction into a clean, predictable 3-tier linear control system with built-in UI prompts so it feels native to the game:
 
 - **Full money-menu coverage:** Reworks **ATMs** (Withdraw & Deposit), the **BuckMe** phone app (*Buck Yourself*), and **Jason's Stash** (Withdraw & Deposit).
+- **Exact numeric keypad entry:** Press `△` on **ATMs** or **Jason's Stash** to open the native PS5 numeric keypad and type any exact dollar amount directly, automatically clamped to your valid min/max balance.
 - **Predictable linear pacing:** Tap for an exact single step, or hold for a brief initial pause followed by a steady, constant repeat rate with zero exponential drift.
 - **Native on-screen prompts:** Renders matching DualSense button hints directly through GTA VI's own UI text system in both SDR and HDR at any resolution.
 - **Run anytime with zero payload ordering:** Send it before launching GTA VI or while already in-game. Sending a newer `.elf` replaces the running instance without restarting the game.
@@ -73,11 +74,11 @@ In vanilla GTA VI, every money transfer screen — ATMs, the BuckMe phone app, a
 
 | Menu | Fine | Medium | Large | Native Extras |
 | :--- | :--- | :--- | :--- | :--- |
-| **ATMs** *(Withdraw / Deposit)* | `D-Pad Left` / `Right` (`±$1`) | `L1` / `R1` (`±$100`) | `L2` / `R2` (`±$1,000`) | — |
+| **ATMs** *(Withdraw / Deposit)* | `D-Pad Left` / `Right` (`±$1`) | `L1` / `R1` (`±$100`) | `L2` / `R2` (`±$1,000`) | `△` opens PS5 numeric keypad |
 | **BuckMe** *(Buck Yourself)* | `D-Pad Left` / `Right` (`±$100`) | `L1` / `R1` (`±$1,000`) | `L2` / `R2` (`±$10,000`) | — |
-| **Jason's Stash** *(Withdraw / Deposit)* | `D-Pad Left` / `Right` (`±$1`) | `D-Pad Down` / `Up` (`±$100`) | `L2` / `R2` (`±$1,000`) | `L1` / `R1` keep native Min / Max |
+| **Jason's Stash** *(Withdraw / Deposit)* | `D-Pad Left` / `Right` (`±$1`) | `D-Pad Down` / `Up` (`±$100`) | `L2` / `R2` (`±$1,000`) | `△` opens PS5 numeric keypad; `L1` / `R1` keep native Min / Max |
 
-Tap any tier for an immediate step; holding pauses for `320 ms` and then steps at a uniform `75 ms` interval. Custom bindings activate only while a cash picker is open and restore normal controller behavior immediately on exit.
+Tap any tier for an immediate step; holding pauses for `320 ms` and then steps at a uniform `75 ms` interval. Custom bindings activate only while a cash picker is open and restore normal controller behavior immediately on exit. Press `△` on ATMs or Jason's Stash anytime to type an exact amount via the PS5 keypad.
 
 ---
 
@@ -122,6 +123,9 @@ startup_notify=1
 
 # Built-in on-screen DualSense prompts (1=yes, 0=no)
 show_prompts=1
+
+# Native PS5 numeric keypad via Triangle on ATMs & Jason's Stash (1=yes, 0=no)
+enable_keypad=1
 ```
 
 ---
@@ -157,6 +161,7 @@ make
 2. **Script VM & World module detection (`src/screen_detect.h`):** Locates relocated bytecode script classes and Stash world-module classes using 128-bit signatures across ASLR and save reloads, validating active UI controller/step instances and exact min/max boundaries.
 3. **Deterministic linear pulses (`src/repeater.h`, `src/main.c`):** Pre-aligns picker amount values, clears BuckMe's internal rapid-step accumulator (`BM_CTRL + 0x1C8`) before each pulse to eliminate acceleration artifacts, and injects 1-frame pulses so native UI audio and balance previews remain intact.
 4. **Resident GXT2 prompt patching (`src/prompts.h`):** Verifies the resident GXT2 text bank (`GXT_BANK_VTABLE`), maps screen-specific text objects into dedicated unused `.bss` buffers (`0xE7C5880..0xE7C5FFF`), and restores original string pointers on exit or hot-reload.
+5. **Native PS5 keypad & single-call RPC (`src/ime_keypad.h`, `src/cave/sysui_hook.S`):** Invokes `libSceImeDialog` (`SCE_IME_TYPE_NUMBER`) on the game's pad thread through a lock-protected RPC slot, suppresses post-overlay input cooldown on ATMs via a dynamic `sceSystemServiceGetStatus` GOT hook, and applies typed amounts with closed-loop verification.
 
 </details>
 
