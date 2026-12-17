@@ -39,6 +39,14 @@ In vanilla GTA VI, every money transfer screen — ATMs, the BuckMe phone app, a
 ## Preview
 
 <p align="center">
+  <img src="docs/demo.webp" width="100%" alt="HQ Cash Control live ATM demo — smooth 3-tier linear stepping">
+  <br>
+  <sub><b>Live Demo</b> — stepping smoothly across $1,000, $100, and $1 tiers with zero exponential overshoot</sub>
+</p>
+
+<br>
+
+<p align="center">
   <img src="docs/before.png" width="100%" alt="Before — vanilla GTA VI ATM deposit screen">
   <br>
   <sub><b>Before</b> — vanilla ATM picker with a single D-Pad step and exponential hold acceleration</sub>
