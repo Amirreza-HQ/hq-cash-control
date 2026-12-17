@@ -181,6 +181,19 @@ int main(void) {
     memcpy(&out_btn, buf, 4);
     assert(out_btn == BTN_RIGHT);
 
+    /* 9. BTN_MASK_ALL_CLEAR (0xFFFFFFFF) clears 0x80000000 on every read and injects BTN_RIGHT on pulse */
+    ctrl->mask_buttons = BTN_MASK_ALL_CLEAR;
+    g_pad.buttons = 0x80000000u | BTN_CIRCLE;
+    assert(hook(0x10001, buf) == 0);
+    memcpy(&out_btn, buf, 4);
+    assert(out_btn == 0u);
+
+    ctrl->inject_btn = BTN_RIGHT;
+    ctrl->pulse_req++;
+    assert(hook(0x10001, buf) == 0);
+    memcpy(&out_btn, buf, 4);
+    assert(out_btn == BTN_RIGHT);
+
     munmap(page, 4096);
     printf("pad_hook ok (%u bytes cave)\n", PAD_HOOK_LEN);
     return 0;

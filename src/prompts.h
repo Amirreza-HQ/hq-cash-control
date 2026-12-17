@@ -73,14 +73,25 @@ static inline int cash_prompt_atm_subtitle(char *out, size_t cap, int is_deposit
 }
 
 /* Keeps Jason's Stash top instruction row single-line (~n~ is clipped in this bar) right next to Min/Max. */
-static inline int cash_prompt_stash_min(char *out, size_t cap, int is_grey, const struct cash_cfg *cfg) {
+static inline int cash_prompt_stash_min_ex(char *out, size_t cap, int is_grey,
+                                           const struct cash_cfg *cfg, int show_type) {
     if (!out || cap == 0 || !cfg) return 0;
     char m[24], l[24];
     cash_fmt_usd(m, sizeof m, cfg->atm_med);
     cash_fmt_usd(l, sizeof l, cfg->atm_large);
+    const char *min_lbl = is_grey ? "~COLOR_GREY~Min~s~" : "~COLOR_WHITE~Min~s~";
+    if (show_type) {
+        return snprintf(out, cap,
+            "Type " TOK_TRIANGLE "  |  +/-%s " TOK_L2_R2 "  |  +/-%s " TOK_DPAD_UD "  |  %s",
+            l, m, min_lbl);
+    }
     return snprintf(out, cap,
         "+/-%s " TOK_L2_R2 "  |  +/-%s " TOK_DPAD_UD "  |  %s",
-        l, m, is_grey ? "~COLOR_GREY~Min~s~" : "~COLOR_WHITE~Min~s~");
+        l, m, min_lbl);
+}
+
+static inline int cash_prompt_stash_min(char *out, size_t cap, int is_grey, const struct cash_cfg *cfg) {
+    return cash_prompt_stash_min_ex(out, cap, is_grey, cfg, 0);
 }
 
 /* Displays BuckMe transfer controls on the phone screen using crisp ASCII key badges (phone strips ~INPUT_~ tokens). */

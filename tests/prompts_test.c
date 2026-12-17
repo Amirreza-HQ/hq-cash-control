@@ -62,6 +62,10 @@ int main(void) {
     assert(strstr(buf, "~n~") == NULL);
     assert(strstr(buf, "~COLOR_GREY~Min~s~") != NULL);
 
+    int swt = cash_prompt_stash_min_ex(buf, sizeof buf, 0, &cfg, 1);
+    assert(swt > 0 && (size_t)swt < CASH_PROMPT_STASH_CAP);
+    assert(strcmp(buf, "Type ~INPUT_FRONTEND_Y~  |  +/-$1,000 ~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~  |  +/-$100 ~INPUT_FRONTEND_UP~~INPUT_FRONTEND_DOWN~  |  ~COLOR_WHITE~Min~s~") == 0);
+
     /* BuckMe phone-screen stacked rows under all 4 Family Savings Goal templates */
     const char *tmpls[4] = {
         "Goal ~1$~K",
@@ -107,7 +111,7 @@ int main(void) {
     cfg.buckme_med = 5000;
     cfg.buckme_large = 100000;
     assert(cash_prompt_atm_subtitle_ex(buf, sizeof buf, 0, &cfg, 1) < (int)CASH_PROMPT_ATM_CAP);
-    assert(cash_prompt_stash_min(buf, sizeof buf, 0, &cfg) < (int)CASH_PROMPT_STASH_CAP);
+    assert(cash_prompt_stash_min_ex(buf, sizeof buf, 0, &cfg, 1) < (int)CASH_PROMPT_STASH_CAP);
     assert(cash_prompt_buckme_goal(buf, sizeof buf, "Goal ~1$~.~2~M", &cfg) < (int)CASH_PROMPT_BM_CAP);
     assert(cash_prompt_adjust(buf, sizeof buf, SCREEN_BUCKME, &cfg) < (int)CASH_PROMPT_ADJ_CAP);
     assert(cash_prompt_adjust_ex(buf, sizeof buf, SCREEN_ATM, &cfg, 1) < (int)CASH_PROMPT_ADJ_CAP);

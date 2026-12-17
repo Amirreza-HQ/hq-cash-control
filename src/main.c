@@ -344,6 +344,7 @@ struct prompt_mgr {
     enum cash_screen_kind adj_kind;
     int                   adj_show_type;
     int                   stash_active;
+    int                   stash_show_type;
 };
 
 static void prompt_write_slot(struct prompt_slot *s, const char *text) {
@@ -366,7 +367,8 @@ static void prompt_restore_slot(struct prompt_slot *s) {
             s->patched = 0;
     } else if (s->vanilla_text != NULL) {
         size_t n = strlen(s->vanilla_text);
-        if (n < s->buf_cap && wr(CASH_GAME_BASE + s->buf_rva, s->vanilla_text, n + 1))
+        uint64_t dst = CASH_GAME_BASE + s->buf_rva;
+        if (n < s->buf_cap && wr(dst, s->vanilla_text, n + 1) && wr(s->obj_addr + 8ULL, &dst, 8))
             s->patched = 0;
     }
 }
@@ -398,8 +400,8 @@ static void prompts_init(struct prompt_mgr *pm) {
         uint64_t pair[2] = { 0, 0 };
         if (!rd(s->obj_addr, pair, sizeof pair) || pair[0] != GXT_TXT_CLASS || pair[1] == 0)
             continue;
-        if (pair[1] == CASH_GAME_BASE + s->buf_rva) {
-            /* Left pointing to our buffer from a prior crashed session: keep ready, leave orig_str=0. */
+        if (pair[1] >= CASH_GAME_BASE + 0xE7C5880ULL && pair[1] < CASH_GAME_BASE + 0xE7C6000ULL) {
+            /* Left pointing to our .bss buffer from a prior session: keep ready, leave orig_str=0. */
             s->ready    = 1;
             s->patched  = 1;
             s->orig_str = 0;
@@ -421,25 +423,28 @@ static void prompts_init(struct prompt_mgr *pm) {
     L("prompts: ready (atm=%d/2 stash=%d/2 buckme=%d/4 adjust=%d/2)", atm_ok, stash_ok, bm_ok, adj_ok);
 }
 
-static void prompts_set_stash(struct prompt_mgr *pm, int active, const struct cash_cfg *cfg) {
+static void prompts_set_stash(struct prompt_mgr *pm, int active, const struct cash_cfg *cfg, int show_type) {
     if (!pm->bank_ok) return;
     if (!cfg || !cfg->show_prompts) active = 0;
     active = active ? 1 : 0;
-    if (active == pm->stash_active) return;
+    show_type = show_type ? 1 : 0;
+    if (active == pm->stash_active && (!active || show_type == pm->stash_show_type)) return;
 
     if (!active) {
         prompt_restore_slot(&pm->slots[PSLOT_STASH_MIN_W]);
         prompt_restore_slot(&pm->slots[PSLOT_STASH_MIN_G]);
         pm->stash_active = 0;
+        pm->stash_show_type = 0;
         return;
     }
 
     char buf[CASH_PROMPT_STASH_CAP];
-    if (cash_prompt_stash_min(buf, sizeof buf, 0, cfg) > 0)
+    if (cash_prompt_stash_min_ex(buf, sizeof buf, 0, cfg, show_type) > 0)
         prompt_write_slot(&pm->slots[PSLOT_STASH_MIN_W], buf);
-    if (cash_prompt_stash_min(buf, sizeof buf, 1, cfg) > 0)
+    if (cash_prompt_stash_min_ex(buf, sizeof buf, 1, cfg, show_type) > 0)
         prompt_write_slot(&pm->slots[PSLOT_STASH_MIN_G], buf);
     pm->stash_active = 1;
+    pm->stash_show_type = show_type;
 }
 
 static void prompts_apply_static(struct prompt_mgr *pm, const struct cash_cfg *cfg, int show_type) {
@@ -460,6 +465,7 @@ static void prompts_apply_static(struct prompt_mgr *pm, const struct cash_cfg *c
     prompt_restore_slot(&pm->slots[PSLOT_STASH_MIN_W]);
     prompt_restore_slot(&pm->slots[PSLOT_STASH_MIN_G]);
     pm->stash_active = 0;
+    pm->stash_show_type = 0;
     if (cash_prompt_buckme_goal(buf, sizeof buf, "Goal ~1$~K", cfg) > 0)
         prompt_write_slot(&pm->slots[PSLOT_BM_K], buf);
     if (cash_prompt_buckme_goal(buf, sizeof buf, "Goal ~1$~M", cfg) > 0)
@@ -513,6 +519,7 @@ static void prompts_restore_all(struct prompt_mgr *pm) {
     pm->adj_kind = SCREEN_NONE;
     pm->adj_show_type = 0;
     pm->stash_active = 0;
+    pm->stash_show_type = 0;
 }
 
 static void set_ctrl_active(int active, uint32_t mask_buttons, uint8_t mask_lstick) {
@@ -537,6 +544,19 @@ static void set_ctrl_mask(uint32_t mask_buttons, uint8_t mask_lstick) {
     uint8_t  l = mask_lstick ? 1u : 0u;
     (void)wr(CASH_GAME_BASE + CASH_CTRL_RVA + offsetof(struct cash_ctrl, mask_buttons), &m, 4);
     (void)wr(CASH_GAME_BASE + CASH_CTRL_RVA + offsetof(struct cash_ctrl, mask_lstick), &l, 1);
+}
+
+static void set_ctrl_pulse_reads(uint32_t reads) {
+    if (reads < 1u) reads = 1u;
+    (void)wr(CASH_GAME_BASE + CASH_CTRL_RVA + offsetof(struct cash_ctrl, pulse_reads), &reads, 4);
+}
+
+static uint32_t active_mask_for_screen(enum cash_screen_kind kind, int keypad_on) {
+    if (kind == SCREEN_STASH)
+        return keypad_on ? BTN_MASK_STASH_KEYPAD : BTN_MASK_STASH;
+    if (kind == SCREEN_ATM)
+        return keypad_on ? BTN_MASK_ATM : BTN_MASK_DEFAULT;
+    return BTN_MASK_DEFAULT;
 }
 
 struct ime_ctx {
@@ -1149,7 +1169,7 @@ int main(void) {
     time_t cfg_mtime = 0;
     load_or_create_cfg(&cfg, &cfg_mtime, 1);
     if (cfg.startup_notify)
-        ps5_notice("HQ Cash Control " CASH_VERSION, "ATM, BuckMe & Stash linear controls ready");
+        ps5_notice("HQ Cash Control " CASH_VERSION, "ATM, BuckMe & Stash controls + keypad ready");
 
     for (;;) {
         if (poll_stop_request()) break;
@@ -1216,6 +1236,7 @@ int main(void) {
         int ime_wait_release = 0;
         int tri_was_down = 0;
         uint64_t ime_last_poll_ms = 0;
+        uint64_t ime_closed_ms = 0;
         uint64_t ime_apply_after_ms = 0;
         uint64_t ime_last_try_ms = 0;
         uint64_t ime_apply_deadline_ms = 0;
@@ -1230,6 +1251,7 @@ int main(void) {
                     ime_open = 0;
                 }
                 ime_has_pending = 0;
+                set_ctrl_pulse_reads(1u);
                 prompts_restore_all(&pm);
                 set_ctrl_active(0, BTN_MASK_DEFAULT, (uint8_t)cfg.lock_lstick);
                 goto exit_clean;
@@ -1286,12 +1308,10 @@ int main(void) {
                     ime_wait_release = 0;
                     tri_was_down = 0;
                     cash_repeater_reset(&rep);
-                    prompts_set_stash(&pm, found.kind == SCREEN_STASH, &cfg);
+                    prompts_set_stash(&pm, found.kind == SCREEN_STASH, &cfg, keypad_on);
                     prompts_set_adjust(&pm, found.kind, &cfg, keypad_on);
-                    uint32_t amask = found.kind == SCREEN_STASH ? BTN_MASK_STASH
-                                   : (found.kind == SCREEN_ATM && keypad_on) ? BTN_MASK_ATM
-                                   : BTN_MASK_DEFAULT;
-                    set_ctrl_active(1, amask, (uint8_t)cfg.lock_lstick);
+                    set_ctrl_pulse_reads(1u);
+                    set_ctrl_active(1, active_mask_for_screen(found.kind, keypad_on), (uint8_t)cfg.lock_lstick);
                     if (have_ctrl)
                         update_status((int)g_pid, 1, (int)found.kind, mv_l, mv_a, ime.ready, st_c.total_calls, st_c.total_pulses, "none");
                     L("screen: %s opened (amt=%d, range=%d..%d, base=%d)",
@@ -1322,7 +1342,8 @@ int main(void) {
                 }
                 ime_has_pending = 0;
                 ime_wait_release = 0;
-                prompts_set_stash(&pm, 0, &cfg);
+                set_ctrl_pulse_reads(1u);
+                prompts_set_stash(&pm, 0, &cfg, 0);
                 prompts_set_adjust(&pm, SCREEN_NONE, &cfg, 0);
                 set_ctrl_active(0, BTN_MASK_DEFAULT, (uint8_t)cfg.lock_lstick);
                 is_active = 0;
@@ -1358,7 +1379,7 @@ int main(void) {
             tri_was_down = tri_down;
 
             if (ime_open) {
-                if (t - ime_last_poll_ms >= 16ULL) {
+                if (t - ime_last_poll_ms >= 8ULL) {
                     ime_last_poll_ms = t;
                     int64_t st = -1;
                     int st_ok = game_rpc(ime.fn_get_status, 0ULL, 0ULL, &st);
@@ -1371,6 +1392,7 @@ int main(void) {
                         (void)game_rpc(ime.fn_term, 0ULL, 0ULL, &trc);
 
                         ime_open = 0;
+                        ime_closed_ms = now_ms();
 
                         char asc[32];
                         cash_utf16_to_ascii(asc, sizeof asc, mem.input_buf, sizeof mem.input_buf / sizeof mem.input_buf[0]);
@@ -1382,15 +1404,17 @@ int main(void) {
                         if (mem_ok && mem.result.endstatus == CASH_IME_END_OK &&
                             cash_ime_parse_amount(mem.input_buf, sizeof mem.input_buf / sizeof mem.input_buf[0],
                                                   live.min_val, live.max_val, &typed)) {
+                            set_ctrl_mask(BTN_MASK_ALL_CLEAR, 1);
+                            set_ctrl_pulse_reads(2u);
                             ime_has_pending = 1;
                             ime_pending_amt = typed;
                             ime_pending_tries = 0;
-                            ime_apply_after_ms = t;
+                            ime_apply_after_ms = ime_closed_ms;
                             ime_last_try_ms = 0;
-                            ime_apply_deadline_ms = t + 2000ULL;
+                            ime_apply_deadline_ms = ime_closed_ms + 2000ULL;
                         } else {
                             ime_wait_release = 1;
-                            ime_cooldown_until = t + 180ULL;
+                            ime_cooldown_until = ime_closed_ms + 180ULL;
                         }
                     }
                 }
@@ -1399,18 +1423,26 @@ int main(void) {
             }
 
             if (ime_has_pending) {
-                if (live.amount == ime_pending_amt) {
-                    L("ime: landed on $%d (tries=%d)", (int)ime_pending_amt, ime_pending_tries);
+                int hit_bound = (ime_pending_tries > 0) &&
+                                ((ime_pending_amt > live.amount && !live.can_inc) ||
+                                 (ime_pending_amt < live.amount && !live.can_dec));
+                if (live.amount == ime_pending_amt || hit_bound) {
+                    set_ctrl_pulse_reads(1u);
+                    L("ime: landed on $%d (want=$%d tries=%d dt=%llums)",
+                      (int)live.amount, (int)ime_pending_amt, ime_pending_tries,
+                      (unsigned long long)(t - ime_closed_ms));
                     ime_has_pending = 0;
                     ime_wait_release = 1;
-                    ime_cooldown_until = t + 80ULL;
+                    ime_cooldown_until = t + 60ULL;
                 } else if (t >= ime_apply_deadline_ms) {
-                    L("ime: apply timeout (want=$%d cur=$%d)", (int)ime_pending_amt, (int)live.amount);
+                    set_ctrl_pulse_reads(1u);
+                    L("ime: apply timeout (want=$%d cur=$%d dt=%llums)",
+                      (int)ime_pending_amt, (int)live.amount, (unsigned long long)(t - ime_closed_ms));
                     ime_has_pending = 0;
                     ime_wait_release = 1;
-                    ime_cooldown_until = t + 80ULL;
+                    ime_cooldown_until = t + 60ULL;
                 } else if (t >= ime_apply_after_ms && !pulse_busy &&
-                           (ime_last_try_ms == 0 || t - ime_last_try_ms >= 25ULL)) {
+                           (ime_last_try_ms == 0 || t - ime_last_try_ms >= 16ULL)) {
                     ime_pending_tries++;
                     ime_last_try_ms = t;
                     L("ime: applying typed amount $%d (cur=$%d try=%d)",
@@ -1425,30 +1457,32 @@ int main(void) {
                 int all_up = (ctrl.raw_buttons == 0 &&
                               (int)ctrl.raw_l2 < cfg.trigger_release &&
                               (int)ctrl.raw_r2 < cfg.trigger_release);
-                if ((all_up && t + 40ULL >= ime_cooldown_until) || t >= ime_cooldown_until) {
+                if ((all_up && t + 30ULL >= ime_cooldown_until) || t >= ime_cooldown_until) {
                     ime_wait_release = 0;
+                    set_ctrl_pulse_reads(1u);
                     cash_repeater_reset(&rep);
-                    set_ctrl_mask(keypad_on ? BTN_MASK_ATM : BTN_MASK_DEFAULT, (uint8_t)cfg.lock_lstick);
+                    set_ctrl_mask(active_mask_for_screen(live.kind, keypad_on), (uint8_t)cfg.lock_lstick);
                 }
                 usleep(4000);
                 continue;
             }
 
-            if (live.kind == SCREEN_ATM && keypad_on && tri_pressed && !pulse_busy) {
+            if ((live.kind == SCREEN_ATM || live.kind == SCREEN_STASH) && keypad_on && tri_pressed && !pulse_busy) {
                 set_ctrl_mask(BTN_MASK_ALL, 1);
                 struct cash_ime_mem mem;
-                cash_ime_build_atm_param(&mem, ime.remote_mem, ime.user_id, live.atm_mode, live.min_val, live.max_val);
+                cash_ime_build_param(&mem, ime.remote_mem, ime.user_id,
+                                     live.kind, live.atm_mode, live.min_val, live.max_val);
                 int64_t irc = -1;
                 int ok = wr(ime.remote_mem, &mem, sizeof mem) &&
                          game_rpc(ime.fn_init, ime.remote_mem + offsetof(struct cash_ime_mem, param), 0ULL, &irc);
-                L("ime: open ok=%d rc=0x%x (mode=%d range=%d..%d)",
-                  ok, (unsigned)(uint32_t)irc, live.atm_mode, (int)live.min_val, (int)live.max_val);
+                L("ime: open ok=%d rc=0x%x (kind=%d mode=%d range=%d..%d)",
+                  ok, (unsigned)(uint32_t)irc, (int)live.kind, live.atm_mode, (int)live.min_val, (int)live.max_val);
                 if (ok && (int32_t)irc == 0) {
                     ime_open = 1;
                     ime_last_poll_ms = t;
                     cash_repeater_reset(&rep);
                 } else {
-                    set_ctrl_mask(BTN_MASK_ATM, (uint8_t)cfg.lock_lstick);
+                    set_ctrl_mask(active_mask_for_screen(live.kind, keypad_on), (uint8_t)cfg.lock_lstick);
                 }
                 usleep(4000);
                 continue;

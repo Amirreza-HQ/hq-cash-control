@@ -131,19 +131,24 @@ static inline int cash_ime_parse_amount(const uint16_t *utf16, size_t max_chars,
     return 1;
 }
 
-static inline void cash_ime_build_atm_param(struct cash_ime_mem *mem, uint64_t remote_base,
-                                            int32_t user_id, int atm_mode,
-                                            int32_t min_v, int32_t max_v) {
+static inline void cash_ime_build_param(struct cash_ime_mem *mem, uint64_t remote_base,
+                                        int32_t user_id, enum cash_screen_kind kind,
+                                        int mode, int32_t min_v, int32_t max_v) {
     if (!mem) return;
     memset(mem, 0, sizeof *mem);
     mem->user_id = user_id;
 
     char lo_s[24], hi_s[24], title_s[64], ph_s[32];
-    cash_fmt_usd(lo_s, sizeof lo_s, min_v);
-    cash_fmt_usd(hi_s, sizeof hi_s, max_v);
-    snprintf(title_s, sizeof title_s, "ATM %s (%s - %s)",
-             atm_mode == 2 ? "Deposit" : "Withdraw", lo_s, hi_s);
-    snprintf(ph_s, sizeof ph_s, "%d - %d", (int)min_v, (int)max_v);
+    if (kind == SCREEN_STASH) {
+        snprintf(title_s, sizeof title_s, "Stash %s", mode == 2 ? "Deposit" : "Withdraw");
+        snprintf(ph_s, sizeof ph_s, "Enter amount");
+    } else {
+        cash_fmt_usd(lo_s, sizeof lo_s, min_v);
+        cash_fmt_usd(hi_s, sizeof hi_s, max_v);
+        snprintf(title_s, sizeof title_s, "ATM %s (%s - %s)",
+                 mode == 2 ? "Deposit" : "Withdraw", lo_s, hi_s);
+        snprintf(ph_s, sizeof ph_s, "%d - %d", (int)min_v, (int)max_v);
+    }
 
     cash_utf16_from_ascii(mem->title_buf, sizeof mem->title_buf / sizeof mem->title_buf[0], title_s);
     cash_utf16_from_ascii(mem->placeholder_buf, sizeof mem->placeholder_buf / sizeof mem->placeholder_buf[0], ph_s);
@@ -163,4 +168,10 @@ static inline void cash_ime_build_atm_param(struct cash_ime_mem *mem, uint64_t r
     mem->param.vertical_alignment   = CASH_IME_ALIGN_CENTER;
     mem->param.placeholder          = remote_base + offsetof(struct cash_ime_mem, placeholder_buf);
     mem->param.title                = remote_base + offsetof(struct cash_ime_mem, title_buf);
+}
+
+static inline void cash_ime_build_atm_param(struct cash_ime_mem *mem, uint64_t remote_base,
+                                            int32_t user_id, int atm_mode,
+                                            int32_t min_v, int32_t max_v) {
+    cash_ime_build_param(mem, remote_base, user_id, SCREEN_ATM, atm_mode, min_v, max_v);
 }

@@ -7,18 +7,18 @@
 #define CASH_CTRL_RVA     0xE7C5C00ULL   /* 128B in verified-zero gap between fm_bridge (0xE7C5800) & mvfg reg_shared (0xE7C6000) */
 #define CASH_PROMPT_BM_CAP          160u
 #define CASH_PROMPT_ADJ_CAP         256u
-#define CASH_PROMPT_ATM_CAP         288u
-#define CASH_PROMPT_STASH_CAP       160u
+#define CASH_PROMPT_ATM_CAP         272u
+#define CASH_PROMPT_STASH_CAP       176u
 #define CASH_PROMPT_CAP             CASH_PROMPT_ATM_CAP
 #define CASH_PROMPT_BM_K_RVA        0xE7C5880ULL  /* 0x880..0x920 */
 #define CASH_PROMPT_BM_M_RVA        0xE7C5920ULL  /* 0x920..0x9C0 */
 #define CASH_PROMPT_BM_DM_RVA       0xE7C59C0ULL  /* 0x9C0..0xA60 */
 #define CASH_PROMPT_BM_ALL_RVA      0xE7C5A60ULL  /* 0xA60..0xB00 */
 #define CASH_PROMPT_ADJ_RVA         0xE7C5B00ULL  /* 0xB00..0xC00 */
-#define CASH_PROMPT_ATM_W_RVA       0xE7C5C80ULL  /* 0xC80..0xDA0 */
-#define CASH_PROMPT_ATM_D_RVA       0xE7C5DA0ULL  /* 0xDA0..0xEC0 */
-#define CASH_PROMPT_STASH_MIN_W_RVA 0xE7C5EC0ULL  /* 0xEC0..0xF60 */
-#define CASH_PROMPT_STASH_MIN_G_RVA 0xE7C5F60ULL  /* 0xF60..0x1000 */
+#define CASH_PROMPT_ATM_W_RVA       0xE7C5C80ULL  /* 0xC80..0xD90 */
+#define CASH_PROMPT_ATM_D_RVA       0xE7C5D90ULL  /* 0xD90..0xEA0 */
+#define CASH_PROMPT_STASH_MIN_W_RVA 0xE7C5EA0ULL  /* 0xEA0..0xF50 */
+#define CASH_PROMPT_STASH_MIN_G_RVA 0xE7C5F50ULL  /* 0xF50..0x1000 */
 #define CASH_PAD_GOT_RVA  0xA3EA780ULL
 #define CASH_MAGIC        0x48534143u   /* "CASH" little-endian */
 
@@ -34,10 +34,12 @@
 #define BTN_CIRCLE        0x2000u
 #define BTN_CROSS         0x4000u
 #define BTN_SQUARE        0x8000u
-#define BTN_MASK_DEFAULT  (BTN_LEFT | BTN_RIGHT | BTN_L1 | BTN_R1 | BTN_L2 | BTN_R2)
-#define BTN_MASK_ATM      (BTN_MASK_DEFAULT | BTN_TRIANGLE)
-#define BTN_MASK_STASH    (BTN_LEFT | BTN_RIGHT | BTN_UP | BTN_DOWN | BTN_L2 | BTN_R2)
-#define BTN_MASK_ALL      0x7FFFFFFFu
+#define BTN_MASK_DEFAULT      (BTN_LEFT | BTN_RIGHT | BTN_L1 | BTN_R1 | BTN_L2 | BTN_R2)
+#define BTN_MASK_ATM          (BTN_MASK_DEFAULT | BTN_TRIANGLE)
+#define BTN_MASK_STASH        (BTN_LEFT | BTN_RIGHT | BTN_UP | BTN_DOWN | BTN_L2 | BTN_R2)
+#define BTN_MASK_STASH_KEYPAD (BTN_MASK_STASH | BTN_TRIANGLE)
+#define BTN_MASK_ALL          0x7FFFFFFFu
+#define BTN_MASK_ALL_CLEAR    0xFFFFFFFFu
 
 #define CASH_RPC_IDLE     0u
 #define CASH_RPC_REQ      1u

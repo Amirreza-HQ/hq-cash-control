@@ -153,7 +153,7 @@ static inline int cash_cfg_format(char *buf, size_t cap, const struct cash_cfg *
         "# Show native on-screen button prompts on ATM/BuckMe/Stash (1=yes, 0=no)\n"
         "show_prompts=%d\n"
         "\n"
-        "# Press Triangle on ATMs to type an exact amount with the PS5 keypad (1=yes, 0=no)\n"
+        "# Press Triangle on ATMs & Jason's Stash to type an exact amount with the PS5 keypad (1=yes, 0=no)\n"
         "enable_keypad=%d\n",
         (int)cfg->atm_fine, (int)cfg->atm_med, (int)cfg->atm_large,
         (int)cfg->buckme_fine, (int)cfg->buckme_med, (int)cfg->buckme_large,

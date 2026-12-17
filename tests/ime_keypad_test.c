@@ -63,6 +63,17 @@ int main(void) {
     assert(cash_utf16_to_ascii(asc, sizeof asc, mem.placeholder_buf, 32) > 0);
     assert(strcmp(asc, "10 - 91465") == 0);
 
+    /* Stash Withdraw & Deposit title and placeholder */
+    cash_ime_build_param(&mem, rbase, 0x10000001, SCREEN_STASH, 1, 1, 100000000);
+    assert(cash_utf16_to_ascii(asc, sizeof asc, mem.title_buf, 64) > 0);
+    assert(strcmp(asc, "Stash Withdraw") == 0);
+    assert(cash_utf16_to_ascii(asc, sizeof asc, mem.placeholder_buf, 32) > 0);
+    assert(strcmp(asc, "Enter amount") == 0);
+
+    cash_ime_build_param(&mem, rbase, 0x10000001, SCREEN_STASH, 2, 1, 100000000);
+    assert(cash_utf16_to_ascii(asc, sizeof asc, mem.title_buf, 64) > 0);
+    assert(strcmp(asc, "Stash Deposit") == 0);
+
     printf("ime_keypad ok\n");
     return 0;
 }
