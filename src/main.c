@@ -1349,7 +1349,7 @@ int main(void) {
             tri_was_down = tri_down;
 
             if (ime_open) {
-                if (t - ime_last_poll_ms >= 40ULL) {
+                if (t - ime_last_poll_ms >= 16ULL) {
                     ime_last_poll_ms = t;
                     int64_t st = -1;
                     int st_ok = game_rpc(ime.fn_get_status, 0ULL, 0ULL, &st);
@@ -1376,12 +1376,12 @@ int main(void) {
                             ime_has_pending = 1;
                             ime_pending_amt = typed;
                             ime_pending_tries = 0;
-                            ime_apply_after_ms = t + 220ULL;
+                            ime_apply_after_ms = t + 50ULL;
                             ime_last_try_ms = 0;
                             ime_apply_deadline_ms = t + 2000ULL;
                         } else {
                             ime_wait_release = 1;
-                            ime_cooldown_until = t + 300ULL;
+                            ime_cooldown_until = t + 180ULL;
                         }
                     }
                 }
@@ -1394,14 +1394,14 @@ int main(void) {
                     L("ime: landed on $%d (tries=%d)", (int)ime_pending_amt, ime_pending_tries);
                     ime_has_pending = 0;
                     ime_wait_release = 1;
-                    ime_cooldown_until = t + 200ULL;
+                    ime_cooldown_until = t + 80ULL;
                 } else if (t >= ime_apply_deadline_ms) {
                     L("ime: apply timeout (want=$%d cur=$%d)", (int)ime_pending_amt, (int)live.amount);
                     ime_has_pending = 0;
                     ime_wait_release = 1;
-                    ime_cooldown_until = t + 200ULL;
+                    ime_cooldown_until = t + 80ULL;
                 } else if (t >= ime_apply_after_ms && !pulse_busy &&
-                           (ime_last_try_ms == 0 || t - ime_last_try_ms >= 90ULL)) {
+                           (ime_last_try_ms == 0 || t - ime_last_try_ms >= 30ULL)) {
                     ime_pending_tries++;
                     ime_last_try_ms = t;
                     L("ime: applying typed amount $%d (cur=$%d try=%d)",
@@ -1416,7 +1416,7 @@ int main(void) {
                 int all_up = (ctrl.raw_buttons == 0 &&
                               (int)ctrl.raw_l2 < cfg.trigger_release &&
                               (int)ctrl.raw_r2 < cfg.trigger_release);
-                if ((all_up && t + 150ULL >= ime_cooldown_until) || t >= ime_cooldown_until) {
+                if ((all_up && t + 40ULL >= ime_cooldown_until) || t >= ime_cooldown_until) {
                     ime_wait_release = 0;
                     cash_repeater_reset(&rep);
                     set_ctrl_mask(keypad_on ? BTN_MASK_ATM : BTN_MASK_DEFAULT, (uint8_t)cfg.lock_lstick);
