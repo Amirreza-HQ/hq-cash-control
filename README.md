@@ -46,6 +46,11 @@ In vanilla GTA VI, every money transfer screen — ATMs, the BuckMe phone app, a
 
 <br>
 
+<details>
+<summary><strong>Before &amp; After comparison screenshots</strong></summary>
+
+<br>
+
 <p align="center">
   <img src="docs/before.png" width="100%" alt="Before — vanilla GTA VI ATM deposit screen">
   <br>
@@ -59,6 +64,8 @@ In vanilla GTA VI, every money transfer screen — ATMs, the BuckMe phone app, a
   <br>
   <sub><b>After</b> — HQ Cash Control with 3-tier linear controls and native on-screen DualSense prompts</sub>
 </p>
+
+</details>
 
 ---
 
