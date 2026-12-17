@@ -814,6 +814,8 @@ static int install_pad_hook(const struct cash_cfg *cfg) {
     struct cash_ctrl ctrl;
     memset(&ctrl, 0, sizeof ctrl);
     (void)rd(ctrl_addr, &ctrl, sizeof ctrl);
+    uint64_t prev_orig_sysui = (ctrl.magic == CASH_MAGIC) ? ctrl.orig_sysui : 0ULL;
+    uint32_t prev_sysui_got_rva = (ctrl.magic == CASH_MAGIC) ? ctrl.sysui_got_rva : 0u;
 
     if (ctrl.magic == CASH_MAGIC &&
         ctrl.cave_rva >= CASH_CA_LO &&
@@ -877,6 +879,8 @@ static int install_pad_hook(const struct cash_cfg *cfg) {
     ctrl.mask_lstick    = cfg->lock_lstick ? 1u : 0u;
     ctrl.primary_handle = -1;
     ctrl.pulse_reads    = 1u;
+    ctrl.sysui_got_rva  = prev_sysui_got_rva;
+    ctrl.orig_sysui     = prev_orig_sysui;
 
     if (!wr(ctrl_addr, &ctrl, sizeof ctrl)) {
         L("hook: failed writing cash_ctrl at 0x%llx", (unsigned long long)ctrl_addr);
@@ -894,6 +898,15 @@ static int install_pad_hook(const struct cash_cfg *cfg) {
     return 1;
 }
 
+static int sysui_cave_matches_cb(uint64_t cave_addr, void *ctx) {
+    unsigned char existing[512];
+    if (SYSUI_HOOK_LEN > sizeof existing) return 0;
+    if (!rd(cave_addr, existing, SYSUI_HOOK_LEN)) return 0;
+    return cash_cave_matches(existing, SYSUI_HOOK_CAVE, SYSUI_HOOK_LEN,
+                             SYSUI_HOOK_REL_OFF, SYSUI_HOOK_REL_ADDEND,
+                             cave_addr, *(const uint64_t *)ctx);
+}
+
 static int install_sysui_hook(void) {
     static const char *const sys_libs[] = { "libSceSystemService.sprx" };
     uint64_t orig = sym_in_game(sys_libs, 1, "sceSystemServiceGetStatus");
@@ -902,7 +915,7 @@ static int install_sysui_hook(void) {
         return 0;
     }
 
-    const uint64_t ctrl_addr = CASH_GAME_BASE + CASH_CTRL_RVA;
+    uint64_t ctrl_addr = CASH_GAME_BASE + CASH_CTRL_RVA;
     struct cash_ctrl ctrl;
     memset(&ctrl, 0, sizeof ctrl);
     if (!rd(ctrl_addr, &ctrl, sizeof ctrl) || ctrl.magic != CASH_MAGIC)
@@ -914,41 +927,34 @@ static int install_sysui_hook(void) {
         return 0;
     }
 
-    uint64_t got_addr = 0;
-    for (size_t i = 0; i < sizeof got_buf / sizeof got_buf[0]; i++) {
-        uint64_t val = got_buf[i];
-        uint64_t slot = CASH_GAME_BASE + CASH_GOT_SCAN_RVA + (uint64_t)i * 8ULL;
-        if (val == orig) {
-            got_addr = slot;
-            break;
-        }
-        if (val >= CASH_GAME_BASE + CASH_CA_LO &&
-            val + SYSUI_HOOK_LEN <= CASH_GAME_BASE + CASH_CA_HI) {
-            unsigned char existing[512];
-            if (SYSUI_HOOK_LEN <= sizeof existing &&
-                rd(val, existing, SYSUI_HOOK_LEN) &&
-                cash_cave_matches(existing, SYSUI_HOOK_CAVE, SYSUI_HOOK_LEN,
-                                  SYSUI_HOOK_REL_OFF, SYSUI_HOOK_REL_ADDEND,
-                                  val, ctrl_addr)) {
-                (void)wr(ctrl_addr + offsetof(struct cash_ctrl, orig_sysui), &orig, 8);
-                set_ctrl_clear_sysui(0u);
-                L("sysui: reattached existing cave at 0x%llx (got=0x%llx orig=0x%llx)",
-                  (unsigned long long)val, (unsigned long long)slot, (unsigned long long)orig);
-                return 1;
-            }
-            if (ctrl.orig_sysui == orig) {
-                got_addr = slot;
-                L("sysui: updating stale cave by restoring orig_sysui 0x%llx", (unsigned long long)orig);
-                if (!wr_prot(got_addr, &orig, 8)) return 0;
-                usleep(50000);
-                break;
-            }
-        }
-    }
+    uint64_t slot_rva = 0, existing_cave = 0;
+    enum cash_sysui_got_action act = cash_sysui_find_got(
+        got_buf, sizeof got_buf / sizeof got_buf[0],
+        CASH_GAME_BASE, CASH_GOT_SCAN_RVA, CASH_PAD_GOT_RVA,
+        orig, ctrl.orig_sysui, ctrl.sysui_got_rva,
+        SYSUI_HOOK_LEN, sysui_cave_matches_cb, &ctrl_addr,
+        &slot_rva, &existing_cave);
 
-    if (!got_addr) {
+    if (act == CASH_SYSUI_NOT_FOUND) {
         L("sysui: GOT slot not found for 0x%llx", (unsigned long long)orig);
         return 0;
+    }
+
+    uint64_t got_addr = CASH_GAME_BASE + slot_rva;
+    uint32_t got_rva32 = (uint32_t)slot_rva;
+    if (act == CASH_SYSUI_REATTACH) {
+        (void)wr(ctrl_addr + offsetof(struct cash_ctrl, orig_sysui), &orig, 8);
+        (void)wr(ctrl_addr + offsetof(struct cash_ctrl, sysui_got_rva), &got_rva32, 4);
+        set_ctrl_clear_sysui(0u);
+        L("sysui: reattached existing cave at 0x%llx (got=0x%llx orig=0x%llx)",
+          (unsigned long long)existing_cave, (unsigned long long)got_addr, (unsigned long long)orig);
+        return 1;
+    }
+    if (act == CASH_SYSUI_RESTORE) {
+        L("sysui: updating stale cave at got=0x%llx by restoring orig_sysui 0x%llx",
+          (unsigned long long)got_addr, (unsigned long long)orig);
+        if (!wr_prot(got_addr, &orig, 8)) return 0;
+        usleep(50000);
     }
 
     unsigned char area[CASH_CA_SPAN];
@@ -979,6 +985,7 @@ static int install_sysui_hook(void) {
 
     set_ctrl_clear_sysui(0u);
     if (!wr(ctrl_addr + offsetof(struct cash_ctrl, orig_sysui), &orig, 8) ||
+        !wr(ctrl_addr + offsetof(struct cash_ctrl, sysui_got_rva), &got_rva32, 4) ||
         !wr_prot(got_addr, &cave_addr, 8)) {
         L("sysui: failed patching GOT at 0x%llx", (unsigned long long)got_addr);
         return 0;

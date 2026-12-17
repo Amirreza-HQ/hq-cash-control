@@ -67,7 +67,7 @@ struct cash_ctrl {
     uint32_t pulse_ack;       /* +0x30: copied from pulse_req by hook when latched */
     uint32_t pulse_left;      /* +0x34: remaining reads to hold inject_btn */
     uint32_t pulse_reads;     /* +0x38: reads per pulse (default 1) */
-    uint32_t pad1;            /* +0x3C */
+    uint32_t sysui_got_rva;   /* +0x3C: RVA of sceSystemServiceGetStatus GOT slot */
     uint64_t total_calls;     /* +0x40: total intercepted scePadReadState calls */
     uint64_t total_pulses;    /* +0x48: total injected pulse frames */
     uint64_t rpc_fn;          /* +0x50: in-game function pointer for single-call RPC */
@@ -96,6 +96,7 @@ _Static_assert(offsetof(struct cash_ctrl, pulse_req) == 0x2C, "offset pulse_req"
 _Static_assert(offsetof(struct cash_ctrl, pulse_ack) == 0x30, "offset pulse_ack");
 _Static_assert(offsetof(struct cash_ctrl, pulse_left) == 0x34, "offset pulse_left");
 _Static_assert(offsetof(struct cash_ctrl, pulse_reads) == 0x38, "offset pulse_reads");
+_Static_assert(offsetof(struct cash_ctrl, sysui_got_rva) == 0x3C, "offset sysui_got_rva");
 _Static_assert(offsetof(struct cash_ctrl, total_calls) == 0x40, "offset total_calls");
 _Static_assert(offsetof(struct cash_ctrl, total_pulses) == 0x48, "offset total_pulses");
 _Static_assert(offsetof(struct cash_ctrl, rpc_fn) == 0x50, "offset rpc_fn");

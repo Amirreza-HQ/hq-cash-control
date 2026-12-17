@@ -82,3 +82,76 @@ static inline int cash_cave_matches(const unsigned char *cur, const unsigned cha
     if (!cash_patch_cave(expected, tmpl, len, rel_off, rel_addend, cave_addr, ctrl_addr)) return 0;
     return memcmp(cur, expected, len) == 0;
 }
+
+enum cash_sysui_got_action {
+    CASH_SYSUI_NOT_FOUND = 0,
+    CASH_SYSUI_INSTALL   = 1,
+    CASH_SYSUI_REATTACH  = 2,
+    CASH_SYSUI_RESTORE   = 3
+};
+
+/* Locates the GOT slot for sceSystemServiceGetStatus without ever overwriting unrelated mods' caves.
+   Only `saved_got_rva` (exact previously recorded slot) may return CASH_SYSUI_RESTORE for stale caves;
+   full GOT scans strictly require either `orig_fn` or an exact `cave_matches_fn` signature match. */
+static inline enum cash_sysui_got_action cash_sysui_find_got(
+        const uint64_t *got_buf, size_t got_count,
+        uint64_t game_base, uint64_t got_scan_rva, uint64_t pad_got_rva,
+        uint64_t orig_fn, uint64_t saved_orig_fn, uint32_t saved_got_rva,
+        size_t cave_len, int (*cave_matches_fn)(uint64_t cave_addr, void *ctx), void *ctx,
+        uint64_t *out_slot_rva, uint64_t *out_cave_addr) {
+    if (!got_buf || !got_count || !orig_fn || !cave_len || cave_len > CASH_CA_SPAN)
+        return CASH_SYSUI_NOT_FOUND;
+
+    const uint64_t cave_lo = game_base + CASH_CA_LO;
+    const uint64_t cave_hi = game_base + CASH_CA_HI;
+    const uint64_t scan_end = got_scan_rva + (uint64_t)got_count * 8ULL;
+
+    if (saved_got_rva != 0u) {
+        uint64_t rva = (uint64_t)saved_got_rva;
+        if (rva >= got_scan_rva && rva + 8ULL <= scan_end &&
+            ((rva - got_scan_rva) & 7ULL) == 0ULL && rva != pad_got_rva) {
+            uint64_t val = got_buf[(rva - got_scan_rva) / 8ULL];
+            if (val == orig_fn) {
+                if (out_slot_rva) *out_slot_rva = rva;
+                return CASH_SYSUI_INSTALL;
+            }
+            if (val >= cave_lo && val + (uint64_t)cave_len <= cave_hi) {
+                if (cave_matches_fn && cave_matches_fn(val, ctx)) {
+                    if (out_slot_rva) *out_slot_rva = rva;
+                    if (out_cave_addr) *out_cave_addr = val;
+                    return CASH_SYSUI_REATTACH;
+                }
+                if (saved_orig_fn == orig_fn) {
+                    if (out_slot_rva) *out_slot_rva = rva;
+                    if (out_cave_addr) *out_cave_addr = val;
+                    return CASH_SYSUI_RESTORE;
+                }
+            }
+        }
+    }
+
+    for (size_t i = 0; i < got_count; i++) {
+        uint64_t rva = got_scan_rva + (uint64_t)i * 8ULL;
+        if (rva == pad_got_rva) continue;
+        if (got_buf[i] == orig_fn) {
+            if (out_slot_rva) *out_slot_rva = rva;
+            return CASH_SYSUI_INSTALL;
+        }
+    }
+
+    if (cave_matches_fn) {
+        for (size_t i = 0; i < got_count; i++) {
+            uint64_t rva = got_scan_rva + (uint64_t)i * 8ULL;
+            if (rva == pad_got_rva) continue;
+            uint64_t val = got_buf[i];
+            if (val >= cave_lo && val + (uint64_t)cave_len <= cave_hi &&
+                cave_matches_fn(val, ctx)) {
+                if (out_slot_rva) *out_slot_rva = rva;
+                if (out_cave_addr) *out_cave_addr = val;
+                return CASH_SYSUI_REATTACH;
+            }
+        }
+    }
+
+    return CASH_SYSUI_NOT_FOUND;
+}
