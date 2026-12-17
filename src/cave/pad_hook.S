@@ -17,11 +17,11 @@ cash_pad_hook:
     incq  0x40(%r13)            /* total_calls++ */
 
     testl %eax, %eax
-    jnz   .Ldone
+    jnz   .Lcheck_rpc
     testq %r12, %r12
-    jz    .Ldone
+    jz    .Lcheck_rpc
     cmpl  $0, 0x04(%r13)        /* active == 0? */
-    je    .Ldone
+    je    .Lcheck_rpc
 
     movl  (%r12), %edx          /* own = *(uint32_t *)data */
     movl  %edx, %ecx
@@ -86,6 +86,26 @@ cash_pad_hook:
 
 .Lstore:
     movl  %edx, (%r12)
+
+.Lcheck_rpc:
+    cmpl  $1, 0x70(%r13)        /* rpc_state == CASH_RPC_REQ? */
+    jne   .Ldone
+    movl  %eax, %ebx            /* preserve orig_pad return code */
+    movl  $1, %eax
+    movl  $2, %ecx
+    lock cmpxchgl %ecx, 0x70(%r13) /* atomically claim 1 -> 2 */
+    jne   .Lrpc_restore
+    movq  0x50(%r13), %r10      /* rpc_fn */
+    testq %r10, %r10
+    jz    .Lrpc_done
+    movq  0x58(%r13), %rdi      /* rpc_arg0 */
+    movq  0x60(%r13), %rsi      /* rpc_arg1 */
+    callq *%r10                 /* %rsp is 16-byte aligned (3 pushes from 8 mod 16) */
+    movq  %rax, 0x68(%r13)      /* rpc_ret */
+.Lrpc_done:
+    movl  $3, 0x70(%r13)        /* rpc_state = CASH_RPC_DONE */
+.Lrpc_restore:
+    movl  %ebx, %eax            /* restore orig_pad return code */
 
 .Ldone:
     popq  %r13

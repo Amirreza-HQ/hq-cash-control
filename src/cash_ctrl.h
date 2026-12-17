@@ -7,16 +7,18 @@
 #define CASH_CTRL_RVA     0xE7C5C00ULL   /* 128B in verified-zero gap between fm_bridge (0xE7C5800) & mvfg reg_shared (0xE7C6000) */
 #define CASH_PROMPT_BM_CAP          160u
 #define CASH_PROMPT_ADJ_CAP         256u
-#define CASH_PROMPT_CAP             224u
+#define CASH_PROMPT_ATM_CAP         288u
+#define CASH_PROMPT_STASH_CAP       160u
+#define CASH_PROMPT_CAP             CASH_PROMPT_ATM_CAP
 #define CASH_PROMPT_BM_K_RVA        0xE7C5880ULL  /* 0x880..0x920 */
 #define CASH_PROMPT_BM_M_RVA        0xE7C5920ULL  /* 0x920..0x9C0 */
 #define CASH_PROMPT_BM_DM_RVA       0xE7C59C0ULL  /* 0x9C0..0xA60 */
 #define CASH_PROMPT_BM_ALL_RVA      0xE7C5A60ULL  /* 0xA60..0xB00 */
 #define CASH_PROMPT_ADJ_RVA         0xE7C5B00ULL  /* 0xB00..0xC00 */
-#define CASH_PROMPT_ATM_W_RVA       0xE7C5C80ULL  /* 0xC80..0xD60 */
-#define CASH_PROMPT_ATM_D_RVA       0xE7C5D60ULL  /* 0xD60..0xE40 */
-#define CASH_PROMPT_STASH_MIN_W_RVA 0xE7C5E40ULL  /* 0xE40..0xF20 */
-#define CASH_PROMPT_STASH_MIN_G_RVA 0xE7C5F20ULL  /* 0xF20..0x1000 */
+#define CASH_PROMPT_ATM_W_RVA       0xE7C5C80ULL  /* 0xC80..0xDA0 */
+#define CASH_PROMPT_ATM_D_RVA       0xE7C5DA0ULL  /* 0xDA0..0xEC0 */
+#define CASH_PROMPT_STASH_MIN_W_RVA 0xE7C5EC0ULL  /* 0xEC0..0xF60 */
+#define CASH_PROMPT_STASH_MIN_G_RVA 0xE7C5F60ULL  /* 0xF60..0x1000 */
 #define CASH_PAD_GOT_RVA  0xA3EA780ULL
 #define CASH_MAGIC        0x48534143u   /* "CASH" little-endian */
 
@@ -28,8 +30,19 @@
 #define BTN_R2            0x0200u
 #define BTN_L1            0x0400u
 #define BTN_R1            0x0800u
+#define BTN_TRIANGLE      0x1000u
+#define BTN_CIRCLE        0x2000u
+#define BTN_CROSS         0x4000u
+#define BTN_SQUARE        0x8000u
 #define BTN_MASK_DEFAULT  (BTN_LEFT | BTN_RIGHT | BTN_L1 | BTN_R1 | BTN_L2 | BTN_R2)
+#define BTN_MASK_ATM      (BTN_MASK_DEFAULT | BTN_TRIANGLE)
 #define BTN_MASK_STASH    (BTN_LEFT | BTN_RIGHT | BTN_UP | BTN_DOWN | BTN_L2 | BTN_R2)
+#define BTN_MASK_ALL      0x7FFFFFFFu
+
+#define CASH_RPC_IDLE     0u
+#define CASH_RPC_REQ      1u
+#define CASH_RPC_BUSY     2u
+#define CASH_RPC_DONE     3u
 
 /* Shared 128-byte IPC block in unused game .bss, shared between pad_hook.S and the daemon. */
 struct cash_ctrl {
@@ -53,7 +66,12 @@ struct cash_ctrl {
     uint32_t pad1;            /* +0x3C */
     uint64_t total_calls;     /* +0x40: total intercepted scePadReadState calls */
     uint64_t total_pulses;    /* +0x48: total injected pulse frames */
-    uint32_t reserved[12];    /* +0x50..+0x7F */
+    uint64_t rpc_fn;          /* +0x50: in-game function pointer for single-call RPC */
+    uint64_t rpc_arg0;        /* +0x58: first argument (%rdi) */
+    uint64_t rpc_arg1;        /* +0x60: second argument (%rsi) */
+    int64_t  rpc_ret;         /* +0x68: return value (%rax) */
+    uint32_t rpc_state;       /* +0x70: 0=idle, 1=req, 2=busy, 3=done */
+    uint32_t rpc_pad[3];      /* +0x74..+0x7F */
 };
 
 _Static_assert(sizeof(struct cash_ctrl) == 128, "struct cash_ctrl must be 128 bytes");
@@ -75,3 +93,8 @@ _Static_assert(offsetof(struct cash_ctrl, pulse_left) == 0x34, "offset pulse_lef
 _Static_assert(offsetof(struct cash_ctrl, pulse_reads) == 0x38, "offset pulse_reads");
 _Static_assert(offsetof(struct cash_ctrl, total_calls) == 0x40, "offset total_calls");
 _Static_assert(offsetof(struct cash_ctrl, total_pulses) == 0x48, "offset total_pulses");
+_Static_assert(offsetof(struct cash_ctrl, rpc_fn) == 0x50, "offset rpc_fn");
+_Static_assert(offsetof(struct cash_ctrl, rpc_arg0) == 0x58, "offset rpc_arg0");
+_Static_assert(offsetof(struct cash_ctrl, rpc_arg1) == 0x60, "offset rpc_arg1");
+_Static_assert(offsetof(struct cash_ctrl, rpc_ret) == 0x68, "offset rpc_ret");
+_Static_assert(offsetof(struct cash_ctrl, rpc_state) == 0x70, "offset rpc_state");

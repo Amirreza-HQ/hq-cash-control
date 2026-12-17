@@ -37,6 +37,14 @@ int kx_mprotect(pid_t pid, intptr_t addr, size_t len, int prot) {
     LOCKED(int, kernel_mprotect(pid, addr, len, prot));
 }
 
+int kx_dynlib_handle(pid_t pid, const char *basename, uint32_t *handle) {
+    LOCKED(int, kernel_dynlib_handle(pid, basename, handle));
+}
+
+intptr_t kx_dynlib_dlsym(pid_t pid, uint32_t handle, const char *sym) {
+    LOCKED(intptr_t, kernel_dynlib_dlsym(pid, handle, sym));
+}
+
 void klock_hold(void) {
     pthread_mutex_lock(&g_klock);
 }

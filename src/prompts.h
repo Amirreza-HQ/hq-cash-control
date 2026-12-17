@@ -27,6 +27,7 @@
 #define TOK_DPAD_UD  "~INPUT_FRONTEND_UP~~INPUT_FRONTEND_DOWN~"
 #define TOK_L1_R1    "~INPUT_GAME_MENU_TAB_LEFT~~INPUT_GAME_MENU_TAB_RIGHT~"
 #define TOK_L2_R2    "~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~"
+#define TOK_TRIANGLE "~INPUT_FRONTEND_Y~"
 
 /* Formats an integer dollar amount with thousands separators (e.g. 1000 -> "$1,000"). */
 static inline int cash_fmt_usd(char *out, size_t cap, int32_t v) {
@@ -53,7 +54,8 @@ static inline int cash_fmt_usd(char *out, size_t cap, int32_t v) {
     return (n > 0 && (size_t)n < cap) ? n : (int)(cap - 1);
 }
 
-static inline int cash_prompt_atm_subtitle(char *out, size_t cap, int is_deposit, const struct cash_cfg *cfg) {
+static inline int cash_prompt_atm_subtitle_ex(char *out, size_t cap, int is_deposit,
+                                               const struct cash_cfg *cfg, int show_type) {
     if (!out || cap == 0 || !cfg) return 0;
     char f[24], m[24], l[24];
     cash_fmt_usd(f, sizeof f, cfg->atm_fine);
@@ -61,8 +63,13 @@ static inline int cash_prompt_atm_subtitle(char *out, size_t cap, int is_deposit
     cash_fmt_usd(l, sizeof l, cfg->atm_large);
     return snprintf(out, cap,
         "Choose how much you would like to %s~n~"
-        TOK_DPAD_LR " +/-%s   " TOK_L1_R1 " +/-%s   " TOK_L2_R2 " +/-%s",
-        is_deposit ? "deposit" : "withdraw", f, m, l);
+        TOK_DPAD_LR " +/-%s   " TOK_L1_R1 " +/-%s   " TOK_L2_R2 " +/-%s%s",
+        is_deposit ? "deposit" : "withdraw", f, m, l,
+        show_type ? "   " TOK_TRIANGLE " Type" : "");
+}
+
+static inline int cash_prompt_atm_subtitle(char *out, size_t cap, int is_deposit, const struct cash_cfg *cfg) {
+    return cash_prompt_atm_subtitle_ex(out, cap, is_deposit, cfg, 0);
 }
 
 /* Keeps Jason's Stash top instruction row single-line (~n~ is clipped in this bar) right next to Min/Max. */
@@ -92,7 +99,8 @@ static inline int cash_prompt_buckme_goal(char *out, size_t cap, const char *goa
 }
 
 /* Pre-arms GTA VI's bottom-right "Adjust [D-Pad]" instruction label with real DualSense icons for BuckMe & ATM. */
-static inline int cash_prompt_adjust(char *out, size_t cap, enum cash_screen_kind kind, const struct cash_cfg *cfg) {
+static inline int cash_prompt_adjust_ex(char *out, size_t cap, enum cash_screen_kind kind,
+                                        const struct cash_cfg *cfg, int show_type) {
     if (!out || cap == 0) return 0;
     if (!cfg || (kind != SCREEN_ATM && kind != SCREEN_BUCKME)) {
         out[0] = 0;
@@ -109,7 +117,16 @@ static inline int cash_prompt_adjust(char *out, size_t cap, enum cash_screen_kin
         cash_fmt_usd(m, sizeof m, cfg->atm_med);
         cash_fmt_usd(l, sizeof l, cfg->atm_large);
     }
+    if (kind == SCREEN_ATM && show_type) {
+        return snprintf(out, cap,
+            "Type " TOK_TRIANGLE "  |  +/-%s " TOK_L2_R2 "  |  +/-%s " TOK_L1_R1 "  |  +/-%s",
+            l, m, f);
+    }
     return snprintf(out, cap,
         "+/-%s " TOK_L2_R2 "  |  +/-%s " TOK_L1_R1 "  |  +/-%s",
         l, m, f);
+}
+
+static inline int cash_prompt_adjust(char *out, size_t cap, enum cash_screen_kind kind, const struct cash_cfg *cfg) {
+    return cash_prompt_adjust_ex(out, cap, kind, cfg, 0);
 }

@@ -38,6 +38,10 @@ static int32_t fake_orig_pad(int32_t handle, uint8_t *data) {
     return 0;
 }
 
+static int64_t fake_rpc_sum(uint64_t a, uint64_t b) {
+    return (int64_t)(a * 3ULL + b);
+}
+
 typedef int32_t (*pad_hook_fn)(int32_t handle, uint8_t *data);
 
 int main(void) {
@@ -120,6 +124,48 @@ int main(void) {
     assert(hook(0x10001, NULL) == 0);
     g_pad.rc = -5;
     assert(hook(0x10001, buf) == -5);
+
+    /* 6. Single-call RPC works while active == 0 and active == 1, preserving orig_pad rc */
+    ctrl->active = 0;
+    ctrl->rpc_fn = (uint64_t)(uintptr_t)&fake_rpc_sum;
+    ctrl->rpc_arg0 = 10;
+    ctrl->rpc_arg1 = 7;
+    ctrl->rpc_ret = 0;
+    ctrl->rpc_state = CASH_RPC_REQ;
+    assert(hook(0x10001, buf) == -5);
+    assert(ctrl->rpc_state == CASH_RPC_DONE && ctrl->rpc_ret == 37);
+
+    g_pad.rc = 0;
+    ctrl->active = 1;
+    ctrl->rpc_fn = (uint64_t)(uintptr_t)&fake_rpc_sum;
+    ctrl->rpc_arg0 = 100;
+    ctrl->rpc_arg1 = 23;
+    ctrl->rpc_ret = 0;
+    ctrl->rpc_state = CASH_RPC_REQ;
+    assert(hook(0x10001, buf) == 0);
+    assert(ctrl->rpc_state == CASH_RPC_DONE && ctrl->rpc_ret == 323);
+
+    /* Null rpc_fn safely transitions 1 -> 3 */
+    ctrl->rpc_fn = 0;
+    ctrl->rpc_state = CASH_RPC_REQ;
+    assert(hook(0x10001, buf) == 0);
+    assert(ctrl->rpc_state == CASH_RPC_DONE);
+
+    /* 7. BTN_MASK_ATM masks Triangle while capturing it; BTN_MASK_ALL still injects pulses */
+    ctrl->mask_buttons = BTN_MASK_ATM;
+    g_pad.buttons = BTN_TRIANGLE | BTN_CROSS | BTN_R1;
+    assert(hook(0x10001, buf) == 0);
+    memcpy(&out_btn, buf, 4);
+    assert(out_btn == BTN_CROSS);
+    assert((ctrl->raw_buttons & BTN_TRIANGLE) != 0);
+
+    ctrl->mask_buttons = BTN_MASK_ALL;
+    ctrl->inject_btn = BTN_RIGHT;
+    ctrl->pulse_req++;
+    g_pad.buttons = BTN_TRIANGLE | BTN_CROSS | BTN_CIRCLE;
+    assert(hook(0x10001, buf) == 0);
+    memcpy(&out_btn, buf, 4);
+    assert(out_btn == BTN_RIGHT);
 
     munmap(page, 4096);
     printf("pad_hook ok (%u bytes cave)\n", PAD_HOOK_LEN);

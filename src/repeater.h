@@ -20,6 +20,7 @@ struct cash_cfg {
     int32_t lock_lstick;
     int32_t startup_notify;
     int32_t show_prompts;
+    int32_t enable_keypad;
 };
 
 struct cash_repeater {
@@ -49,6 +50,7 @@ static inline void cash_cfg_defaults(struct cash_cfg *cfg) {
     cfg->lock_lstick     = 1;
     cfg->startup_notify  = 1;
     cfg->show_prompts    = 1;
+    cfg->enable_keypad   = 1;
 }
 
 static inline void cash_cfg_clamp(struct cash_cfg *cfg) {
@@ -66,6 +68,7 @@ static inline void cash_cfg_clamp(struct cash_cfg *cfg) {
     cfg->lock_lstick     = cfg->lock_lstick ? 1 : 0;
     cfg->startup_notify  = cfg->startup_notify ? 1 : 0;
     cfg->show_prompts    = cfg->show_prompts ? 1 : 0;
+    cfg->enable_keypad   = cfg->enable_keypad ? 1 : 0;
 }
 
 static inline void cash_cfg_parse(struct cash_cfg *cfg, const char *text) {
@@ -108,6 +111,7 @@ static inline void cash_cfg_parse(struct cash_cfg *cfg, const char *text) {
                 else if (strcmp(k, "lock_lstick") == 0)     cfg->lock_lstick = (int32_t)val;
                 else if (strcmp(k, "startup_notify") == 0)  cfg->startup_notify = (int32_t)val;
                 else if (strcmp(k, "show_prompts") == 0)    cfg->show_prompts = (int32_t)val;
+                else if (strcmp(k, "enable_keypad") == 0)   cfg->enable_keypad = (int32_t)val;
             }
         }
         if (!eol) break;
@@ -147,12 +151,16 @@ static inline int cash_cfg_format(char *buf, size_t cap, const struct cash_cfg *
         "startup_notify=%d\n"
         "\n"
         "# Show native on-screen button prompts on ATM/BuckMe/Stash (1=yes, 0=no)\n"
-        "show_prompts=%d\n",
+        "show_prompts=%d\n"
+        "\n"
+        "# Press Triangle on ATMs to type an exact amount with the PS5 keypad (1=yes, 0=no)\n"
+        "enable_keypad=%d\n",
         (int)cfg->atm_fine, (int)cfg->atm_med, (int)cfg->atm_large,
         (int)cfg->buckme_fine, (int)cfg->buckme_med, (int)cfg->buckme_large,
         (int)cfg->hold_delay_ms, (int)cfg->repeat_ms,
         (int)cfg->trigger_press, (int)cfg->trigger_release,
-        (int)cfg->lock_lstick, (int)cfg->startup_notify, (int)cfg->show_prompts);
+        (int)cfg->lock_lstick, (int)cfg->startup_notify, (int)cfg->show_prompts,
+        (int)cfg->enable_keypad);
 }
 
 static inline void cash_repeater_reset(struct cash_repeater *r) {

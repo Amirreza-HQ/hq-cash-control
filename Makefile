@@ -26,7 +26,7 @@ build/ps5/pad_hook.o: src/cave/pad_hook.S
 $(PS5_CAVE_H): build/ps5/pad_hook.o tools/gen_cave.py
 	$(PYTHON) tools/gen_cave.py $< $@
 
-$(TARGET): src/main.c src/klock.c src/klock.h src/version.h src/cash_ctrl.h src/cave_find.h src/repeater.h src/screen_detect.h src/prompts.h $(PS5_CAVE_H)
+$(TARGET): src/main.c src/klock.c src/klock.h src/version.h src/cash_ctrl.h src/cave_find.h src/repeater.h src/screen_detect.h src/prompts.h src/ime_keypad.h $(PS5_CAVE_H)
 	$(CC) $(CFLAGS) -Isrc -Ibuild/ps5 -o $@ src/main.c src/klock.c -lkernel_sys -lpthread -lkernel
 
 T := build/test
@@ -53,15 +53,19 @@ $(T)/cave_find: tests/cave_find_test.c src/cave_find.h | $(T)
 $(T)/pad_hook: tests/pad_hook_test.c src/cash_ctrl.h src/cave_find.h $(TST_CAVE_H) | $(T)
 	$(HOSTCC) $(HOSTCFLAGS) -fno-sanitize=function -Isrc -Ibuild/test -o $@ $<
 
+$(T)/ime_keypad: tests/ime_keypad_test.c src/ime_keypad.h src/prompts.h src/repeater.h src/screen_detect.h src/cash_ctrl.h | $(T)
+	$(HOSTCC) $(HOSTCFLAGS) -Isrc -o $@ $<
+
 $(T):
 	mkdir -p $@
 
-test: $(T)/repeater $(T)/screen_detect $(T)/prompts $(T)/cave_find $(T)/pad_hook
+test: $(T)/repeater $(T)/screen_detect $(T)/prompts $(T)/cave_find $(T)/pad_hook $(T)/ime_keypad
 	./$(T)/repeater
 	./$(T)/screen_detect
 	./$(T)/prompts
 	./$(T)/cave_find
 	./$(T)/pad_hook
+	./$(T)/ime_keypad
 
 clean:
 	rm -rf build $(TARGET) SHA256SUMS.txt
