@@ -296,27 +296,6 @@ static pid_t find_game_pid(int *mvfg_loader_out, int *mvfg_auto_out, int *fgng_o
     return pid;
 }
 
-static int fgng_status_settled(time_t attach_sec) {
-    struct stat st;
-    if (stat("/data/ps5-fg-ng/status.txt", &st) != 0)
-        return 0;
-    if (attach_sec > 0 && st.st_mtime < attach_sec - 2)
-        return 0;
-    FILE *f = fopen("/data/ps5-fg-ng/status.txt", "r");
-    if (!f) return 0;
-    char buf[8192];
-    int has_running = 0, has_pad = 0;
-    size_t n;
-    while ((n = fread(buf, 1, sizeof buf - 1, f)) > 0) {
-        buf[n] = 0;
-        if (strstr(buf, "state=running") != NULL) has_running = 1;
-        if (strstr(buf, "game_pad=") != NULL)     has_pad = 1;
-        if (has_running && has_pad) break;
-    }
-    fclose(f);
-    return has_running && has_pad;
-}
-
 static int load_or_create_cfg(struct cash_cfg *cfg, time_t *seen_mtime, int force_log) {
     struct stat st;
     if (stat(CASH_CONF, &st) != 0) {
@@ -1088,33 +1067,15 @@ static int wait_for_game_and_mvfg(time_t attach_sec) {
         return 0;
     }
 
-    if (g_fgng) {
-        uint64_t got = 0;
-        if (rd(CASH_GAME_BASE + CASH_PAD_GOT_RVA, &got, 8) &&
-            got >= 0x800000000ULL && got < 0x801000000ULL &&
-            !fgng_status_settled(attach_sec)) {
-            L("attach: ps5-fg-ng detected; waiting up to 18s for its pad hook/startup...");
-            for (int i = 0; i < 180; i++) {
-                if (poll_stop_request()) return 0;
-                int mv_l = 0, mv_a = 0, fg = 0;
-                if (find_game_pid(&mv_l, &mv_a, &fg) != g_pid) return 0;
-                uint64_t cur = 0;
-                if (rd(CASH_GAME_BASE + CASH_PAD_GOT_RVA, &cur, 8) &&
-                    cash_is_pad_got_resolved(cur) &&
-                    (cur < 0x800000000ULL || cur >= 0x801000000ULL)) {
-                    L("attach: ps5-fg-ng pad hook settled at 0x%llx; pausing 1.0s", (unsigned long long)cur);
-                    break;
-                }
-                if (fgng_status_settled(attach_sec)) {
-                    L("attach: ps5-fg-ng status settled; pausing 1.0s");
-                    break;
-                }
-                usleep(100000);
-            }
-            for (int w = 0; w < 10; w++) {
-                if (poll_stop_request()) return 0;
-                usleep(100000);
-            }
+    if (g_fgng && (time(NULL) - attach_sec) < 10) {
+        /* Stagger 3.5s after GOT resolves so HQ Quick Nav (~1.5s) finishes its one-shot
+         * own_loader + pad hook first, while still hooking ahead of fgng's ~t+13s game_pad check. */
+        L("attach: ps5-fg-ng detected; pausing 3.5s to stagger behind sibling mods");
+        for (int w = 0; w < 35; w++) {
+            if (poll_stop_request()) return 0;
+            int mv_l = 0, mv_a = 0, fg = 0;
+            if (find_game_pid(&mv_l, &mv_a, &fg) != g_pid) return 0;
+            usleep(100000);
         }
     }
 
