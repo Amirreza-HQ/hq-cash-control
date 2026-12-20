@@ -33,7 +33,7 @@ In vanilla GTA VI, every money transfer screen — ATMs, the BuckMe phone app, a
 - **Predictable linear pacing:** Tap for an exact single step, or hold for a brief initial pause followed by a steady, constant repeat rate with zero exponential drift.
 - **Native on-screen prompts:** Renders matching DualSense button hints directly through GTA VI's own UI text system in both SDR and HDR at any resolution.
 - **Run anytime with zero payload ordering:** Send it before launching GTA VI or while already in-game. Sending a newer `.elf` replaces the running instance without restarting the game.
-- **Broad mod compatibility & recovery:** Designed to run cleanly alongside other GTA VI PS5 mods and payloads — including **`VI-Patch`**, **`ps5-mvfg`**, **`ViceTuner`**, **`LPZ-Framegen`**, custom radio mods, mod menus, and more. Dynamically allocates its code cave to avoid conflicts, recovers automatically across save loads, and lets you tune all step sizes live via `config.txt`.
+- **Broad mod compatibility & recovery:** Designed to run cleanly alongside other GTA VI PS5 mods and payloads — including **`ps5-fg-ng`**, **`ps5-mvfg`**, **`VI-Patch`**, **`ViceTuner`**, **`LPZ-Framegen`**, **`HQ Quick Nav`**, custom radio mods, mod menus, and more. Allocates its own dedicated 64 KiB memory block (leaving **0 permanent bytes** in `eboot.bin`'s `.text` or `.bss`), waits cleanly for cold-boot hook resolution, recovers automatically across save loads, and lets you tune all step sizes live via `config.txt`.
 
 ---
 
