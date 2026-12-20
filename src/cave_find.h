@@ -16,6 +16,30 @@
 #define MVFG_AS_RUN_OFF    0x38u
 #define MVFG_AS_CALLED_OFF 0x120u
 
+#define CASH_OWN_RANGE_LO  0xE800000ULL
+#define CASH_OWN_RANGE_HI  0x10000000ULL
+
+/* Returns 1 when `got` holds a resolved scePadReadState target (system .sprx, fgng core,
+   a .text cave, or a sibling own-block). Rejects 0 and unresolved PLT stubs like 0x9367396. */
+static inline int cash_is_pad_got_resolved(uint64_t got) {
+    if (got == 0) return 0;
+    if (got >= 0x100000000ULL) return 1;
+    if (got >= 0x400000ULL + CASH_CA_LO && got < 0x400000ULL + CASH_CA_HI) return 1;
+    if (got >= 0x400000ULL + CASH_OWN_RANGE_LO && got < 0x400000ULL + CASH_OWN_RANGE_HI) return 1;
+    return 0;
+}
+
+static inline int cash_is_sysui_cave_addr(uint64_t val, size_t cave_len,
+                                          uint64_t game_base, uint64_t own_sysui_addr) {
+    const uint64_t cave_lo = game_base + CASH_CA_LO;
+    const uint64_t cave_hi = game_base + CASH_CA_HI;
+    if (val >= cave_lo && val + (uint64_t)cave_len <= cave_hi)
+        return 1;
+    if (own_sysui_addr != 0 && val == own_sysui_addr)
+        return 1;
+    return 0;
+}
+
 /* Finds a 16-byte-aligned run of `len` zero bytes inside `area[0..CASH_CA_SPAN)` with at least
    `margin` zero bytes around any non-zero bytes. Tries `pref_rva` first, then chooses the tightest
    fitting gap. Returns 0 if no free slot exists. */
@@ -92,18 +116,18 @@ enum cash_sysui_got_action {
 
 /* Locates the GOT slot for sceSystemServiceGetStatus without ever overwriting unrelated mods' caves.
    Only `saved_got_rva` (exact previously recorded slot) may return CASH_SYSUI_RESTORE for stale caves;
-   full GOT scans strictly require either `orig_fn` or an exact `cave_matches_fn` signature match. */
-static inline enum cash_sysui_got_action cash_sysui_find_got(
+   full GOT scans strictly require either `orig_fn` or an exact `cave_matches_fn` signature match.
+   When `own_sysui_addr != 0`, our own-block sysui cave is recognized alongside legacy .text caves. */
+static inline enum cash_sysui_got_action cash_sysui_find_got_ex(
         const uint64_t *got_buf, size_t got_count,
         uint64_t game_base, uint64_t got_scan_rva, uint64_t pad_got_rva,
+        uint64_t own_sysui_addr,
         uint64_t orig_fn, uint64_t saved_orig_fn, uint32_t saved_got_rva,
         size_t cave_len, int (*cave_matches_fn)(uint64_t cave_addr, void *ctx), void *ctx,
         uint64_t *out_slot_rva, uint64_t *out_cave_addr) {
     if (!got_buf || !got_count || !orig_fn || !cave_len || cave_len > CASH_CA_SPAN)
         return CASH_SYSUI_NOT_FOUND;
 
-    const uint64_t cave_lo = game_base + CASH_CA_LO;
-    const uint64_t cave_hi = game_base + CASH_CA_HI;
     const uint64_t scan_end = got_scan_rva + (uint64_t)got_count * 8ULL;
 
     if (saved_got_rva != 0u) {
@@ -115,7 +139,7 @@ static inline enum cash_sysui_got_action cash_sysui_find_got(
                 if (out_slot_rva) *out_slot_rva = rva;
                 return CASH_SYSUI_INSTALL;
             }
-            if (val >= cave_lo && val + (uint64_t)cave_len <= cave_hi) {
+            if (cash_is_sysui_cave_addr(val, cave_len, game_base, own_sysui_addr)) {
                 if (cave_matches_fn && cave_matches_fn(val, ctx)) {
                     if (out_slot_rva) *out_slot_rva = rva;
                     if (out_cave_addr) *out_cave_addr = val;
@@ -144,7 +168,7 @@ static inline enum cash_sysui_got_action cash_sysui_find_got(
             uint64_t rva = got_scan_rva + (uint64_t)i * 8ULL;
             if (rva == pad_got_rva) continue;
             uint64_t val = got_buf[i];
-            if (val >= cave_lo && val + (uint64_t)cave_len <= cave_hi &&
+            if (cash_is_sysui_cave_addr(val, cave_len, game_base, own_sysui_addr) &&
                 cave_matches_fn(val, ctx)) {
                 if (out_slot_rva) *out_slot_rva = rva;
                 if (out_cave_addr) *out_cave_addr = val;
@@ -154,4 +178,15 @@ static inline enum cash_sysui_got_action cash_sysui_find_got(
     }
 
     return CASH_SYSUI_NOT_FOUND;
+}
+
+static inline enum cash_sysui_got_action cash_sysui_find_got(
+        const uint64_t *got_buf, size_t got_count,
+        uint64_t game_base, uint64_t got_scan_rva, uint64_t pad_got_rva,
+        uint64_t orig_fn, uint64_t saved_orig_fn, uint32_t saved_got_rva,
+        size_t cave_len, int (*cave_matches_fn)(uint64_t cave_addr, void *ctx), void *ctx,
+        uint64_t *out_slot_rva, uint64_t *out_cave_addr) {
+    return cash_sysui_find_got_ex(got_buf, got_count, game_base, got_scan_rva, pad_got_rva,
+                                  0ULL, orig_fn, saved_orig_fn, saved_got_rva,
+                                  cave_len, cave_matches_fn, ctx, out_slot_rva, out_cave_addr);
 }
