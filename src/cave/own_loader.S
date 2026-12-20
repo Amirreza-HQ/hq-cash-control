@@ -3,7 +3,7 @@
  * pad thread (used to mmap HQ Cash Control's dedicated 64 KiB RWX own block
  * and run a tiny exec test), then tail-jumps to orig_pad transparently.
  *
- * Must be assembled with -fno-pic -fno-pie so g_cash_own_sym generates one
+ * Must be assembled with -fno-pic -fno-pie so g_cash_ctrl_sym generates one
  * R_X86_64_PC32 relocation, patched at load time by cave_find.h.
  *
  * struct cash_own_req layout:
@@ -22,7 +22,7 @@
 cash_own_loader:
     pushq %rax
     pushq %rcx
-    leaq  g_cash_own_sym(%rip), %r11
+    leaq  g_cash_ctrl_sym(%rip), %r11
     movl  $1, %eax
     movl  $3, %ecx
     lock cmpxchgl %ecx, 0x20(%r11)   /* req: 1 -> 3 (one thread, one shot) */
