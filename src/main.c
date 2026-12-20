@@ -1186,24 +1186,51 @@ static int install_pad_hook(const struct cash_cfg *cfg) {
     uint64_t prev_orig_sysui = (ctrl.magic == CASH_MAGIC) ? ctrl.orig_sysui : 0ULL;
     uint32_t prev_sysui_got_rva = (ctrl.magic == CASH_MAGIC) ? ctrl.sysui_got_rva : 0u;
 
-    if (ctrl.magic == CASH_MAGIC && cur_got == cave_addr) {
+    int need_got_write = 1;
+    uint64_t next_orig_pad = cur_got;
+    if (ctrl.magic == CASH_MAGIC && ctrl.cave_rva == (uint32_t)cave_rva) {
         unsigned char existing[512];
+        int got_points_to_cave = (cur_got == cave_addr);
+        int chained_behind_sibling = (!got_points_to_cave && cur_got < 0x800000000ULL &&
+                                      cash_is_pad_got_resolved(ctrl.orig_pad));
         if (PAD_HOOK_LEN <= sizeof existing &&
             rd(cave_addr, existing, PAD_HOOK_LEN) &&
             cash_cave_matches(existing, PAD_HOOK_CAVE, PAD_HOOK_LEN,
                               PAD_HOOK_REL_OFF, PAD_HOOK_REL_ADDEND,
                               cave_addr, ctrl_addr)) {
-            L("hook: reattached existing own-block cave at 0x%llx (orig_pad=0x%llx)",
-              (unsigned long long)cave_addr, (unsigned long long)ctrl.orig_pad);
+            if (got_points_to_cave) {
+                L("hook: reattached existing own-block cave at 0x%llx (orig_pad=0x%llx)",
+                  (unsigned long long)cave_addr, (unsigned long long)ctrl.orig_pad);
+            } else if (chained_behind_sibling) {
+                /* Another mod is already chained ahead of us; keep orig_pad & GOT untouched to prevent cycles. */
+                L("hook: reattached own-block cave at 0x%llx (chained behind 0x%llx, orig_pad=0x%llx)",
+                  (unsigned long long)cave_addr, (unsigned long long)cur_got,
+                  (unsigned long long)ctrl.orig_pad);
+            } else {
+                if (!wr(ctrl_addr + offsetof(struct cash_ctrl, orig_pad), &cur_got, 8) ||
+                    !wr_prot(got_addr, &cave_addr, 8)) {
+                    L("hook: failed re-chaining raw .sprx GOT 0x%llx -> 0x%llx",
+                      (unsigned long long)cur_got, (unsigned long long)cave_addr);
+                    return 0;
+                }
+                L("hook: reattached own-block cave at 0x%llx and re-chained raw .sprx GOT (orig=0x%llx)",
+                  (unsigned long long)cave_addr, (unsigned long long)cur_got);
+            }
             set_ctrl_active(0, BTN_MASK_DEFAULT, (uint8_t)cfg->lock_lstick);
             return 1;
         }
-        if (ctrl.orig_pad != 0 && cash_is_pad_got_resolved(ctrl.orig_pad)) {
+        if (got_points_to_cave && cash_is_pad_got_resolved(ctrl.orig_pad)) {
             L("hook: updating stale own-block cave by restoring orig_pad 0x%llx first",
               (unsigned long long)ctrl.orig_pad);
             if (!wr_prot(got_addr, &ctrl.orig_pad, 8)) return 0;
             cur_got = ctrl.orig_pad;
+            next_orig_pad = cur_got;
             usleep(50000);
+        } else if (chained_behind_sibling) {
+            need_got_write = 0;
+            next_orig_pad = ctrl.orig_pad;
+            L("hook: updating stale own-block cave in-place (chained behind 0x%llx, orig_pad=0x%llx)",
+              (unsigned long long)cur_got, (unsigned long long)ctrl.orig_pad);
         }
     }
 
@@ -1225,7 +1252,7 @@ static int install_pad_hook(const struct cash_cfg *cfg) {
     memset(&ctrl, 0, sizeof ctrl);
     ctrl.magic          = CASH_MAGIC;
     ctrl.active         = 0u;
-    ctrl.orig_pad       = cur_got;
+    ctrl.orig_pad       = next_orig_pad;
     ctrl.cave_rva       = (uint32_t)cave_rva;
     ctrl.mask_buttons   = BTN_MASK_DEFAULT;
     ctrl.mask_lstick    = cfg->lock_lstick ? 1u : 0u;
@@ -1239,14 +1266,15 @@ static int install_pad_hook(const struct cash_cfg *cfg) {
         return 0;
     }
 
-    if (!wr_prot(got_addr, &cave_addr, 8)) {
+    if (need_got_write && !wr_prot(got_addr, &cave_addr, 8)) {
         L("hook: failed patching scePadReadState GOT");
         return 0;
     }
 
-    L("hook: installed in own-block at 0x%llx (%u bytes), ctrl=0x%llx, orig_pad=0x%llx",
+    L("hook: installed in own-block at 0x%llx (%u bytes), ctrl=0x%llx, orig_pad=0x%llx%s",
       (unsigned long long)cave_addr, (unsigned)PAD_HOOK_LEN,
-      (unsigned long long)ctrl_addr, (unsigned long long)cur_got);
+      (unsigned long long)ctrl_addr, (unsigned long long)next_orig_pad,
+      need_got_write ? "" : " (kept sibling GOT chain)");
     return 1;
 }
 
