@@ -1104,7 +1104,12 @@ static int wait_for_game_and_mvfg(time_t attach_sec) {
         if (as_magic == MVFG_AS_MAGIC && as_called == 1 && as_run == 0) {
             if (loader_done_at == 0) loader_done_at = now_ms();
             if (cash_is_pad_got_resolved(got) && (got < 0x800000000ULL || got >= 0x801000000ULL)) {
-                L("attach: ps5-mvfg pad hook settled at 0x%llx", (unsigned long long)got);
+                L("attach: ps5-mvfg pad hook settled at 0x%llx; pausing 3.5s to stagger behind sibling mods",
+                  (unsigned long long)got);
+                for (int w = 0; w < 35; w++) {
+                    if (poll_stop_request()) return 0;
+                    usleep(100000);
+                }
                 return 1;
             }
             if (now_ms() - loader_done_at >= 3000ULL) {
