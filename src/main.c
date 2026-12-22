@@ -29,7 +29,6 @@
 #include "klock.h"
 #include "pad_hook_cave.h"
 #include "sysui_hook_cave.h"
-#include "own_loader_cave.h"
 
 int sceKernelSendNotificationRequest(int device, void *req, size_t size, int blocking);
 
@@ -40,17 +39,6 @@ static volatile int g_http_srv = -1;
 static pid_t g_pid = -1;
 static int   g_mvfg_loader = 0;
 static int   g_mvfg_auto = 0;
-static int   g_fgng = 0;
-static uint64_t g_own_rva = 0;
-static int   g_own_ready = 0;
-
-static uint64_t cash_own_base(void) {
-    return g_own_ready ? (CASH_GAME_BASE + g_own_rva) : 0ULL;
-}
-
-static uint64_t cash_ctrl_addr(void) {
-    return g_own_ready ? (CASH_GAME_BASE + g_own_rva + CASH_OWN_CTRL_OFF) : 0ULL;
-}
 
 struct live_status {
     int      pid;
@@ -58,9 +46,7 @@ struct live_status {
     int      screen;
     int      mvfg_loader;
     int      mvfg_auto;
-    int      fgng;
     int      ime_ready;
-    uint64_t own_rva;
     uint64_t calls;
     uint64_t pulses;
     char     last_reject[160];
@@ -69,18 +55,15 @@ struct live_status {
 static struct live_status g_stat;
 static pthread_mutex_t g_stat_mx = PTHREAD_MUTEX_INITIALIZER;
 
-static void update_status(int pid, int active, int screen, int mv_ldr, int mv_auto, int fgng,
-                          int ime_ready, uint64_t own_rva, uint64_t calls, uint64_t pulses,
-                          const char *reject) {
+static void update_status(int pid, int active, int screen, int mv_ldr, int mv_auto,
+                          int ime_ready, uint64_t calls, uint64_t pulses, const char *reject) {
     pthread_mutex_lock(&g_stat_mx);
     g_stat.pid         = pid;
     g_stat.active      = active;
     g_stat.screen      = screen;
     g_stat.mvfg_loader = mv_ldr;
     g_stat.mvfg_auto   = mv_auto;
-    g_stat.fgng        = fgng;
     g_stat.ime_ready   = ime_ready;
-    g_stat.own_rva     = own_rva;
     g_stat.calls       = calls;
     g_stat.pulses      = pulses;
     if (reject)
@@ -178,9 +161,8 @@ static void *http_thread(void *arg) {
             "HTTP/1.0 200 OK\r\n"
             "Content-Type: text/plain; charset=utf-8\r\n"
             "Connection: close\r\n\r\n"
-            "version=%s pid=%d own_rva=0x%llx active=%d screen=%s mvfg_ldr=%d mvfg_auto=%d fgng=%d ime=%d calls=%llu pulses=%llu reject=%s\n---\n",
-            CASH_VERSION, st.pid, (unsigned long long)st.own_rva, st.active, sname,
-            st.mvfg_loader, st.mvfg_auto, st.fgng, st.ime_ready,
+            "version=%s pid=%d active=%d screen=%s mvfg_ldr=%d mvfg_auto=%d ime=%d calls=%llu pulses=%llu reject=%s\n---\n",
+            CASH_VERSION, st.pid, st.active, sname, st.mvfg_loader, st.mvfg_auto, st.ime_ready,
             (unsigned long long)st.calls, (unsigned long long)st.pulses, rstr);
         if (off < 0) off = 0;
 
@@ -267,12 +249,11 @@ static int wr_prot(uint64_t addr, const void *in, size_t len) {
     return ok;
 }
 
-static pid_t find_game_pid(int *mvfg_loader_out, int *mvfg_auto_out, int *fgng_out) {
+static pid_t find_game_pid(int *mvfg_loader_out, int *mvfg_auto_out) {
     int mib[3] = { CTL_KERN, KERN_PROC, KERN_PROC_PROC };
     size_t size = 0;
     if (mvfg_loader_out) *mvfg_loader_out = 0;
     if (mvfg_auto_out)   *mvfg_auto_out   = 0;
-    if (fgng_out)        *fgng_out        = 0;
     if (sysctl(mib, 3, NULL, &size, NULL, 0) != 0 || size == 0) return -1;
     size += size / 4;
     unsigned char *buf = malloc(size);
@@ -288,8 +269,6 @@ static pid_t find_game_pid(int *mvfg_loader_out, int *mvfg_auto_out, int *fgng_o
                 *mvfg_auto_out = 1;
             else if (mvfg_loader_out && strstr(p->ki_comm, "ps5-mvfg") != NULL)
                 *mvfg_loader_out = 1;
-            if (fgng_out && (strstr(p->ki_comm, "fg-ng") != NULL || strstr(p->ki_comm, "ps5-fg") != NULL))
-                *fgng_out = 1;
         }
     }
     free(buf);
@@ -398,17 +377,16 @@ static void prompt_restore_slot(struct prompt_slot *s) {
 static void prompts_init(struct prompt_mgr *pm) {
     memset(pm, 0, sizeof *pm);
     pm->adj_kind = SCREEN_NONE;
-    uint64_t base_rva = g_own_rva;
-    pm->slots[PSLOT_ATM_W]       = (struct prompt_slot){ GXT_OBJ_ATM_WITHDRAW, base_rva + CASH_OWN_PROMPT_ATM_W_OFF,       CASH_PROMPT_ATM_CAP,   "Choose how much",  NULL,                  0, 0, 0 };
-    pm->slots[PSLOT_ATM_D]       = (struct prompt_slot){ GXT_OBJ_ATM_DEPOSIT,  base_rva + CASH_OWN_PROMPT_ATM_D_OFF,       CASH_PROMPT_ATM_CAP,   "Choose how much",  NULL,                  0, 0, 0 };
-    pm->slots[PSLOT_STASH_MIN_W] = (struct prompt_slot){ GXT_OBJ_STASH_MIN_W,  base_rva + CASH_OWN_PROMPT_STASH_MIN_W_OFF, CASH_PROMPT_STASH_CAP, "~COLOR_WHITE~Min", "~COLOR_WHITE~Min~s~", 0, 0, 0 };
-    pm->slots[PSLOT_STASH_MIN_G] = (struct prompt_slot){ GXT_OBJ_STASH_MIN_G,  base_rva + CASH_OWN_PROMPT_STASH_MIN_G_OFF, CASH_PROMPT_STASH_CAP, "~COLOR_GREY~Min",  "~COLOR_GREY~Min~s~",  0, 0, 0 };
-    pm->slots[PSLOT_BM_K]        = (struct prompt_slot){ GXT_OBJ_BM_GOAL_K,    base_rva + CASH_OWN_PROMPT_BM_K_OFF,        CASH_PROMPT_BM_CAP,  "Goal ",            NULL,                  0, 0, 0 };
-    pm->slots[PSLOT_BM_M]        = (struct prompt_slot){ GXT_OBJ_BM_GOAL_M,    base_rva + CASH_OWN_PROMPT_BM_M_OFF,        CASH_PROMPT_BM_CAP,  "Goal ",            NULL,                  0, 0, 0 };
-    pm->slots[PSLOT_BM_DM]       = (struct prompt_slot){ GXT_OBJ_BM_GOAL_DM,   base_rva + CASH_OWN_PROMPT_BM_DM_OFF,       CASH_PROMPT_BM_CAP,  "Goal ",            NULL,                  0, 0, 0 };
-    pm->slots[PSLOT_BM_ALL]      = (struct prompt_slot){ GXT_OBJ_BM_GOAL_ALL,  base_rva + CASH_OWN_PROMPT_BM_ALL_OFF,      CASH_PROMPT_BM_CAP,  "All goals",        NULL,                  0, 0, 0 };
-    pm->slots[PSLOT_ADJ_1]       = (struct prompt_slot){ GXT_OBJ_ADJUST_1,     base_rva + CASH_OWN_PROMPT_ADJ_OFF,         CASH_PROMPT_ADJ_CAP, "Adjust",           "Adjust",              0, 0, 0 };
-    pm->slots[PSLOT_ADJ_2]       = (struct prompt_slot){ GXT_OBJ_ADJUST_2,     base_rva + CASH_OWN_PROMPT_ADJ_OFF,         CASH_PROMPT_ADJ_CAP, "Adjust",           "Adjust",              0, 0, 0 };
+    pm->slots[PSLOT_ATM_W]       = (struct prompt_slot){ GXT_OBJ_ATM_WITHDRAW, CASH_PROMPT_ATM_W_RVA,       CASH_PROMPT_ATM_CAP,   "Choose how much",  NULL,                  0, 0, 0 };
+    pm->slots[PSLOT_ATM_D]       = (struct prompt_slot){ GXT_OBJ_ATM_DEPOSIT,  CASH_PROMPT_ATM_D_RVA,       CASH_PROMPT_ATM_CAP,   "Choose how much",  NULL,                  0, 0, 0 };
+    pm->slots[PSLOT_STASH_MIN_W] = (struct prompt_slot){ GXT_OBJ_STASH_MIN_W,  CASH_PROMPT_STASH_MIN_W_RVA, CASH_PROMPT_STASH_CAP, "~COLOR_WHITE~Min", "~COLOR_WHITE~Min~s~", 0, 0, 0 };
+    pm->slots[PSLOT_STASH_MIN_G] = (struct prompt_slot){ GXT_OBJ_STASH_MIN_G,  CASH_PROMPT_STASH_MIN_G_RVA, CASH_PROMPT_STASH_CAP, "~COLOR_GREY~Min",  "~COLOR_GREY~Min~s~",  0, 0, 0 };
+    pm->slots[PSLOT_BM_K]        = (struct prompt_slot){ GXT_OBJ_BM_GOAL_K,    CASH_PROMPT_BM_K_RVA,        CASH_PROMPT_BM_CAP,  "Goal ",            NULL,                  0, 0, 0 };
+    pm->slots[PSLOT_BM_M]        = (struct prompt_slot){ GXT_OBJ_BM_GOAL_M,    CASH_PROMPT_BM_M_RVA,        CASH_PROMPT_BM_CAP,  "Goal ",            NULL,                  0, 0, 0 };
+    pm->slots[PSLOT_BM_DM]       = (struct prompt_slot){ GXT_OBJ_BM_GOAL_DM,   CASH_PROMPT_BM_DM_RVA,       CASH_PROMPT_BM_CAP,  "Goal ",            NULL,                  0, 0, 0 };
+    pm->slots[PSLOT_BM_ALL]      = (struct prompt_slot){ GXT_OBJ_BM_GOAL_ALL,  CASH_PROMPT_BM_ALL_RVA,      CASH_PROMPT_BM_CAP,  "All goals",        NULL,                  0, 0, 0 };
+    pm->slots[PSLOT_ADJ_1]       = (struct prompt_slot){ GXT_OBJ_ADJUST_1,     CASH_PROMPT_ADJ_RVA,         CASH_PROMPT_ADJ_CAP, "Adjust",           "Adjust",              0, 0, 0 };
+    pm->slots[PSLOT_ADJ_2]       = (struct prompt_slot){ GXT_OBJ_ADJUST_2,     CASH_PROMPT_ADJ_RVA,         CASH_PROMPT_ADJ_CAP, "Adjust",           "Adjust",              0, 0, 0 };
 
     uint64_t vt = 0;
     if (!rd(GXT_BANK_BASE, &vt, 8) || vt != GXT_BANK_VTABLE) {
@@ -417,18 +395,14 @@ static void prompts_init(struct prompt_mgr *pm) {
     }
     pm->bank_ok = 1;
 
-    uint64_t own_p_lo = cash_own_base() + CASH_OWN_PROMPT_BM_K_OFF;
-    uint64_t own_p_hi = cash_own_base() + CASH_OWN_PROMPT_END_OFF;
     int atm_ok = 0, stash_ok = 0, bm_ok = 0, adj_ok = 0;
     for (int i = 0; i < PSLOT_COUNT; i++) {
         struct prompt_slot *s = &pm->slots[i];
         uint64_t pair[2] = { 0, 0 };
         if (!rd(s->obj_addr, pair, sizeof pair) || pair[0] != GXT_TXT_CLASS || pair[1] == 0)
             continue;
-        int in_own    = (g_own_ready && pair[1] >= own_p_lo && pair[1] < own_p_hi);
-        int in_legacy = (pair[1] >= CASH_GAME_BASE + 0xE7C5880ULL && pair[1] < CASH_GAME_BASE + 0xE7C6000ULL);
-        if (in_own || in_legacy) {
-            /* Left pointing to our own-block or legacy buffer from a prior session: keep ready, leave orig_str=0. */
+        if (pair[1] >= CASH_GAME_BASE + 0xE7C5880ULL && pair[1] < CASH_GAME_BASE + 0xE7C6000ULL) {
+            /* Left pointing to our .bss buffer from a prior session: keep ready, leave orig_str=0. */
             s->ready    = 1;
             s->patched  = 1;
             s->orig_str = 0;
@@ -528,7 +502,7 @@ static void prompts_set_adjust(struct prompt_mgr *pm, enum cash_screen_kind kind
     char buf[CASH_PROMPT_ADJ_CAP];
     if (cash_prompt_adjust_ex(buf, sizeof buf, kind, cfg, show_type) <= 0) return;
 
-    uint64_t dst = cash_own_base() + CASH_OWN_PROMPT_ADJ_OFF;
+    uint64_t dst = CASH_GAME_BASE + CASH_PROMPT_ADJ_RVA;
     if (!wr(dst, buf, strlen(buf) + 1)) return;
     for (int i = PSLOT_ADJ_1; i <= PSLOT_ADJ_2; i++) {
         struct prompt_slot *s = &pm->slots[i];
@@ -550,10 +524,8 @@ static void prompts_restore_all(struct prompt_mgr *pm) {
 }
 
 static void set_ctrl_active(int active, uint32_t mask_buttons, uint8_t mask_lstick) {
-    uint64_t ca = cash_ctrl_addr();
-    if (!ca) return;
     struct cash_ctrl c;
-    if (!rd(ca, &c, sizeof c) || c.magic != CASH_MAGIC)
+    if (!rd(CASH_GAME_BASE + CASH_CTRL_RVA, &c, sizeof c) || c.magic != CASH_MAGIC)
         return;
     c.active         = active ? 1u : 0u;
     c.mask_buttons   = mask_buttons ? mask_buttons : BTN_MASK_DEFAULT;
@@ -566,29 +538,23 @@ static void set_ctrl_active(int active, uint32_t mask_buttons, uint8_t mask_lsti
     c.pulse_ack      = c.pulse_req;
     c.rpc_state      = CASH_RPC_IDLE;
     c.clear_sysui    = 0u;
-    (void)wr(ca, &c, sizeof c);
+    (void)wr(CASH_GAME_BASE + CASH_CTRL_RVA, &c, sizeof c);
 }
 
 static void set_ctrl_clear_sysui(uint32_t v) {
-    uint64_t ca = cash_ctrl_addr();
-    if (!ca) return;
-    (void)wr(ca + offsetof(struct cash_ctrl, clear_sysui), &v, 4);
+    (void)wr(CASH_GAME_BASE + CASH_CTRL_RVA + offsetof(struct cash_ctrl, clear_sysui), &v, 4);
 }
 
 static void set_ctrl_mask(uint32_t mask_buttons, uint8_t mask_lstick) {
-    uint64_t ca = cash_ctrl_addr();
-    if (!ca) return;
     uint32_t m = mask_buttons ? mask_buttons : BTN_MASK_DEFAULT;
     uint8_t  l = mask_lstick ? 1u : 0u;
-    (void)wr(ca + offsetof(struct cash_ctrl, mask_buttons), &m, 4);
-    (void)wr(ca + offsetof(struct cash_ctrl, mask_lstick), &l, 1);
+    (void)wr(CASH_GAME_BASE + CASH_CTRL_RVA + offsetof(struct cash_ctrl, mask_buttons), &m, 4);
+    (void)wr(CASH_GAME_BASE + CASH_CTRL_RVA + offsetof(struct cash_ctrl, mask_lstick), &l, 1);
 }
 
 static void set_ctrl_pulse_reads(uint32_t reads) {
-    uint64_t ca = cash_ctrl_addr();
-    if (!ca) return;
     if (reads < 1u) reads = 1u;
-    (void)wr(ca + offsetof(struct cash_ctrl, pulse_reads), &reads, 4);
+    (void)wr(CASH_GAME_BASE + CASH_CTRL_RVA + offsetof(struct cash_ctrl, pulse_reads), &reads, 4);
 }
 
 static uint32_t active_mask_for_screen(enum cash_screen_kind kind, int keypad_on) {
@@ -612,8 +578,7 @@ struct ime_ctx {
 };
 
 static int game_rpc(uint64_t fn, uint64_t arg0, uint64_t arg1, int64_t *ret_out) {
-    const uint64_t ctrl_addr = cash_ctrl_addr();
-    if (!ctrl_addr) return 0;
+    const uint64_t ctrl_addr = CASH_GAME_BASE + CASH_CTRL_RVA;
     struct cash_ctrl c;
     if (!rd(ctrl_addr, &c, sizeof c) || c.magic != CASH_MAGIC) return 0;
     if (c.rpc_state == CASH_RPC_REQ || c.rpc_state == CASH_RPC_BUSY) return 0;
@@ -786,318 +751,30 @@ static void apply_amount_delta(const struct cash_screen *live, struct cash_ctrl 
             L("sync: pre=%d failed verify (cur=%d)", (int)pre, (int)live->amount);
     }
     if (write_ok) {
-        uint64_t ctrl_addr = cash_ctrl_addr();
-        if (!ctrl_addr) return;
         ctrl->inject_btn = dir_btn;
         ctrl->pulse_req++;
-        if (wr(ctrl_addr + offsetof(struct cash_ctrl, inject_btn),
+        if (wr(CASH_GAME_BASE + CASH_CTRL_RVA + offsetof(struct cash_ctrl, inject_btn),
                &ctrl->inject_btn, 8)) {
             if (pulse_was_busy) *pulse_was_busy = 1;
         }
     }
 }
 
-/* Uses kx_mdbg_copyout + kx_get_vmem_protection (never kx_proc_copyout on unmapped slots). */
-static int own_is_mapped_at(uint64_t rva) {
-    uint64_t blk = CASH_GAME_BASE + rva;
-    for (uint32_t off = 0; off < CASH_OWN_SZ; off += 0x4000u) {
-        uint8_t b = 0;
-        if (kx_mdbg_copyout(g_pid, (intptr_t)(blk + off), &b, 1) != 0)
-            return 0;
-        if (kx_get_vmem_protection(g_pid, (intptr_t)(blk + off), 0x4000u) < 0)
-            return 0;
-    }
-    return 1;
-}
-
-static uint64_t find_zero_bss_range(uint64_t lo, uint64_t hi, size_t need) {
-    if (hi <= lo || (hi - lo) < need) return 0;
-    size_t span = (size_t)(hi - lo);
-    uint8_t *buf = (uint8_t *)malloc(span);
-    if (!buf) return 0;
-    uint64_t found = 0;
-    if (rd(CASH_GAME_BASE + lo, buf, span)) {
-        for (size_t off = 0; off + need <= span; off += 16u) {
-            int ok = 1;
-            for (size_t i = 0; i < need; i++) {
-                if (buf[off + i] != 0) { ok = 0; break; }
-            }
-            if (ok) { found = lo + (uint64_t)off; break; }
-        }
-    }
-    free(buf);
-    return found;
-}
-
-static uint64_t find_free_tmp_bss(size_t need) {
-    uint64_t r = find_zero_bss_range(CASH_TMP_BSS_LO, CASH_TMP_BSS_HI, need);
-    if (r) return r;
-    return find_zero_bss_range(CASH_TMP_BSS_WIDE_LO, CASH_TMP_BSS_WIDE_HI, need);
-}
-
-/* Returns 1 when `got` is a temporary .text padding cave (e.g. a sibling mod's one-shot
- * own_loader trampoline in 0x9369300..0x936C000) rather than a permanent hook target. */
-static int is_tmp_pad_cave(uint64_t got) {
-    return (got >= CASH_GAME_BASE + CASH_CA_LO && got < CASH_GAME_BASE + CASH_CA_HI);
-}
-
-/* Executes fn(map_addr, map_sz, prot, map_flags, -1, 0) once on GTA VI's pad thread
- * via a tiny temporary trampoline chained onto scePadReadState GOT. */
-static int own_call_on_pad_thread(uint64_t target_rva, uint64_t fn, uint32_t prot, uint64_t *res_out) {
-    const uint64_t got_addr = CASH_GAME_BASE + CASH_PAD_GOT_RVA;
-    uint64_t orig_pad = 0;
-    uint64_t wait_t0 = now_ms();
-    for (;;) {
-        if (!rd(got_addr, &orig_pad, 8) || !cash_is_pad_got_resolved(orig_pad)) {
-            L("own: scePadReadState GOT not resolved (0x%llx)", (unsigned long long)orig_pad);
-            return 0;
-        }
-        if (!is_tmp_pad_cave(orig_pad) || (now_ms() - wait_t0 >= 5000ULL))
-            break;
-        usleep(50000);
-    }
-    if (is_tmp_pad_cave(orig_pad)) {
-        L("own: GOT stuck in temporary .text cave 0x%llx; aborting to avoid chaining on loader",
-          (unsigned long long)orig_pad);
-        return 0;
-    }
-
-    uint64_t req_rva = find_free_tmp_bss(sizeof(struct cash_own_req));
-    if (!req_rva) {
-        L("own: no free %u-byte temporary .bss slot", (unsigned)sizeof(struct cash_own_req));
-        return 0;
-    }
-
-    unsigned char area[CASH_CA_SPAN];
-    if (!rd(CASH_GAME_BASE + CASH_CA_LO, area, sizeof area)) {
-        L("own: .text padding unreadable");
-        return 0;
-    }
-    uint64_t loader_rva = cash_find_free_cave(area, OWN_LOADER_LEN, 0, 16);
-    if (!loader_rva) loader_rva = cash_find_free_cave(area, OWN_LOADER_LEN, 0, 8);
-    if (!loader_rva) {
-        L("own: no free .text slot for own_loader (%u bytes)", (unsigned)OWN_LOADER_LEN);
-        return 0;
-    }
-
-    uint64_t req_addr    = CASH_GAME_BASE + req_rva;
-    uint64_t loader_addr = CASH_GAME_BASE + loader_rva;
-    unsigned char patched[256], verify[256];
-    if (OWN_LOADER_LEN > sizeof patched ||
-        !cash_patch_cave(patched, OWN_LOADER_CAVE, OWN_LOADER_LEN,
-                         OWN_LOADER_REL_OFF, OWN_LOADER_REL_ADDEND,
-                         loader_addr, req_addr) ||
-        !wr_prot(loader_addr, patched, OWN_LOADER_LEN) ||
-        !rd(loader_addr, verify, OWN_LOADER_LEN) ||
-        memcmp(patched, verify, OWN_LOADER_LEN) != 0) {
-        L("own: loader cave write/verify failed @ 0x%llx", (unsigned long long)loader_addr);
-        return 0;
-    }
-
-    struct cash_own_req req;
-    memset(&req, 0, sizeof req);
-    req.orig_pad  = orig_pad;
-    req.fn_call   = fn;
-    req.map_addr  = CASH_GAME_BASE + target_rva;
-    req.map_res   = 0;
-    req.req       = 1u;
-    req.prot      = prot;
-    req.map_sz    = (uint32_t)CASH_OWN_SZ;
-    req.map_flags = 0x5012u; /* MAP_PRIVATE | MAP_FIXED | MAP_ANON | MAP_EXCL */
-    if (!wr(req_addr, &req, sizeof req)) {
-        L("own: temp req write failed @ 0x%llx", (unsigned long long)req_addr);
-        return 0;
-    }
-
-    if (!wr_prot(got_addr, &loader_addr, 8)) {
-        L("own: failed to chain temporary own_loader onto GOT");
-        uint8_t z[256];
-        memset(z, 0, sizeof z);
-        (void)wr(req_addr, z, sizeof req);
-        (void)wr_prot(loader_addr, z, OWN_LOADER_LEN);
-        return 0;
-    }
-
-    uint64_t t0 = now_ms();
-    uint32_t state = 0;
-    while (now_ms() - t0 < 5000ULL) {
-        if (poll_stop_request()) break;
-        if (rd(req_addr + offsetof(struct cash_own_req, req), &state, 4) && state == 2u)
-            break;
-        usleep(5000);
-    }
-
-    uint64_t map_res = 0;
-    (void)rd(req_addr + offsetof(struct cash_own_req, map_res), &map_res, 8);
-
-    uint64_t cur_got = 0;
-    if (rd(got_addr, &cur_got, 8) && cur_got == loader_addr) {
-        (void)wr_prot(got_addr, &orig_pad, 8);
-        usleep(100000);
-        uint8_t z[256];
-        memset(z, 0, sizeof z);
-        (void)wr_prot(loader_addr, z, OWN_LOADER_LEN);
-        (void)wr(req_addr, z, sizeof req);
-    } else {
-        L("own: another mod chained onto loader_addr=0x%llx; keeping passthrough intact",
-          (unsigned long long)loader_addr);
-    }
-
-    L("own: pad thread fn=0x%llx target=0x%llx prot=%u -> state=%u res=0x%llx (%llu ms)",
-      (unsigned long long)fn, (unsigned long long)(CASH_GAME_BASE + target_rva),
-      (unsigned)prot, (unsigned)state, (unsigned long long)map_res,
-      (unsigned long long)(now_ms() - t0));
-
-    if (state != 2u) return 0;
-    if (res_out) *res_out = map_res;
-    return 1;
-}
-
-static int ensure_own_block(void) {
-    /* Start at 0xEA00000 so HQ Quick Nav naturally takes 0xE900000. */
-    static const uint64_t OWN_CANDIDATES[] = {
-        0xEA00000ULL, 0xEB00000ULL, 0xEC00000ULL, 0xED00000ULL, 0xEE00000ULL,
-        0xEF00000ULL, 0xF000000ULL, 0xF100000ULL, 0xF200000ULL, 0xE900000ULL
-    };
-    const size_t n_cands = sizeof(OWN_CANDIDATES) / sizeof(OWN_CANDIDATES[0]);
-    g_own_ready = 0;
-
-    /* Pass 1: instant hot-reload reattach to any existing block carrying CASH_MAGIC. */
-    for (size_t i = 0; i < n_cands; i++) {
-        uint64_t rva = OWN_CANDIDATES[i];
-        if (!own_is_mapped_at(rva)) continue;
-        uint32_t magic = 0;
-        if (kx_mdbg_copyout(g_pid, (intptr_t)(CASH_GAME_BASE + rva + CASH_OWN_CTRL_OFF), &magic, 4) == 0 &&
-            magic == CASH_MAGIC) {
-            uint64_t blk = CASH_GAME_BASE + rva;
-            int mp = kx_mprotect(g_pid, (intptr_t)blk, CASH_OWN_SZ, PROT_READ | PROT_WRITE | PROT_EXEC);
-            g_own_rva = rva;
-            g_own_ready = 1;
-            L("own: reattached 64 KiB RWX block @ 0x%llx (RVA 0x%llx, mprotect=%d)",
-              (unsigned long long)blk, (unsigned long long)rva, mp);
-            return 1;
-        }
-    }
-
-    static const char *const libs[] = { "libkernel.sprx", "libkernel_sys.sprx", "libkernel_web.sprx" };
-    uint64_t mm = sym_in_game(libs, 3, "mmap");
-    if (!mm || (int64_t)mm < 0) {
-        L("own: libkernel mmap not found yet; will retry");
-        return 0;
-    }
-
-    static uint8_t zpage[0x4000];
-    memset(zpage, 0, sizeof zpage);
-    /* mov $CASH_MAGIC (0x48534143), %eax; ret */
-    static const uint8_t stub[6] = { 0xB8u, 0x43u, 0x41u, 0x53u, 0x48u, 0xC3u };
-
-    for (size_t i = 0; i < n_cands; i++) {
-        uint64_t rva = OWN_CANDIDATES[i];
-        uint64_t blk = CASH_GAME_BASE + rva;
-        if (own_is_mapped_at(rva)) {
-            L("own: candidate RVA 0x%llx already mapped by another mod; skipping", (unsigned long long)rva);
-            continue;
-        }
-
-        uint64_t r = (uint64_t)-1;
-        if (!own_call_on_pad_thread(rva, mm, PROT_READ | PROT_WRITE | PROT_EXEC, &r) || r != blk) {
-            r = (uint64_t)-1;
-            if (!own_call_on_pad_thread(rva, mm, PROT_READ | PROT_WRITE, &r) || r != blk) {
-                L("own: candidate RVA 0x%llx mmap failed (res=0x%llx); trying next",
-                  (unsigned long long)rva, (unsigned long long)r);
-                continue;
-            }
-        }
-
-        int mp = kx_mprotect(g_pid, (intptr_t)blk, CASH_OWN_SZ, PROT_READ | PROT_WRITE | PROT_EXEC);
-        if (mp != 0) {
-            L("own: candidate RVA 0x%llx mprotect RWX failed (rc=%d)", (unsigned long long)rva, mp);
-            return 0;
-        }
-
-        int zero_ok = 1;
-        for (uint32_t off = 0; off < CASH_OWN_SZ; off += 0x4000u) {
-            if (kx_proc_copyin(g_pid, zpage, (intptr_t)(blk + off), sizeof zpage) != 0) {
-                L("own: page zero failed at RVA 0x%llx off=0x%x", (unsigned long long)rva, (unsigned)off);
-                zero_ok = 0;
-                break;
-            }
-        }
-        if (!zero_ok) continue;
-
-        uint32_t head = 1u, tail = 1u;
-        if (kx_mdbg_copyout(g_pid, (intptr_t)blk, &head, 4) != 0 ||
-            kx_mdbg_copyout(g_pid, (intptr_t)(blk + CASH_OWN_SZ - 4u), &tail, 4) != 0 ||
-            head != 0u || tail != 0u) {
-            L("own: head/tail verify failed at RVA 0x%llx (head=0x%x tail=0x%x)",
-              (unsigned long long)rva, (unsigned)head, (unsigned)tail);
-            continue;
-        }
-
-        uint64_t exec_addr = blk + CASH_OWN_EXEC_OFF;
-        if (!wr(exec_addr, stub, sizeof stub)) {
-            L("own: exec test stub write failed at RVA 0x%llx", (unsigned long long)rva);
-            continue;
-        }
-        uint64_t tr = 0;
-        int eok = own_call_on_pad_thread(rva, exec_addr, 0u, &tr);
-        uint8_t sz6[6] = { 0 };
-        (void)wr(exec_addr, sz6, sizeof sz6);
-        if (!eok || (uint32_t)tr != CASH_MAGIC) {
-            L("own: exec test FAILED at RVA 0x%llx (ok=%d res=0x%llx)",
-              (unsigned long long)rva, eok, (unsigned long long)tr);
-            return 0;
-        }
-
-        g_own_rva = rva;
-        g_own_ready = 1;
-        L("own: 64 KiB RWX block ready @ 0x%llx (RVA 0x%llx, exec test PASS)",
-          (unsigned long long)blk, (unsigned long long)rva);
-        return 1;
-    }
-
-    L("own: all %zu candidate own-block slots exhausted", n_cands);
-    return 0;
-}
-
-/* Waits until scePadReadState GOT is resolved (rejecting cold-boot PLT lazy stubs)
-   and lets fgng / ps5-mvfg finish installing their startup hooks before we chain on top. */
-static int wait_for_game_and_mvfg(time_t attach_sec) {
-    int got_ready = 0;
-    for (int i = 0; i < 600; i++) {
-        if (poll_stop_request()) return 0;
-        int mv_l = 0, mv_a = 0, fg = 0;
-        if (find_game_pid(&mv_l, &mv_a, &fg) != g_pid) return 0;
-        if (mv_l) g_mvfg_loader = 1;
-        if (mv_a) g_mvfg_auto = 1;
-        if (fg)   g_fgng = 1;
-        uint64_t got = 0;
-        if (rd(CASH_GAME_BASE + CASH_PAD_GOT_RVA, &got, 8) && cash_is_pad_got_resolved(got)) {
-            L("attach: scePadReadState GOT resolved at 0x%llx", (unsigned long long)got);
-            got_ready = 1;
-            break;
-        }
-        usleep(100000);
-    }
-    if (!got_ready) {
-        L("attach: timed out waiting for scePadReadState GOT resolution");
-        return 0;
-    }
-
-    if (g_fgng && (time(NULL) - attach_sec) < 10) {
-        /* Stagger 5.5s after GOT resolves so HQ Quick Nav (~1.5s + ~2.2s cold-boot mmap)
-         * finishes completely first, while still hooking ahead of fgng's ~t+13s game_pad check. */
-        L("attach: ps5-fg-ng detected; pausing 5.5s to stagger behind sibling mods");
-        for (int w = 0; w < 55; w++) {
+/* Waits until ps5-mvfg finishes initializing and installs its scePadReadState GOT hook (if running).
+   Matches HQ Radio's 5-minute window and cleanly handles manual/auto-ps5-mvfg states. */
+static int wait_for_game_and_mvfg(void) {
+    if (!g_mvfg_loader && !g_mvfg_auto) {
+        for (int i = 0; i < 50; i++) {
             if (poll_stop_request()) return 0;
-            int mv_l = 0, mv_a = 0, fg = 0;
-            if (find_game_pid(&mv_l, &mv_a, &fg) != g_pid) return 0;
+            int mv_l = 0, mv_a = 0;
+            if (find_game_pid(&mv_l, &mv_a) != g_pid) return 0;
+            uint64_t got = 0;
+            if (rd(CASH_GAME_BASE + CASH_PAD_GOT_RVA, &got, 8) && got != 0)
+                return 1;
             usleep(100000);
         }
-    }
-
-    if (!g_mvfg_loader && !g_mvfg_auto)
         return 1;
+    }
 
     L("attach: ps5-mvfg detected (loader=%d auto=%d); waiting up to 5 min for its init...",
       g_mvfg_loader, g_mvfg_auto);
@@ -1108,8 +785,8 @@ static int wait_for_game_and_mvfg(time_t attach_sec) {
     for (int i = 0; i < 3000; i++) {
         if (poll_stop_request()) return 0;
 
-        int mv_ldr = 0, mv_auto = 0, fg = 0;
-        if (find_game_pid(&mv_ldr, &mv_auto, &fg) != g_pid) return 0;
+        int mv_ldr = 0, mv_auto = 0;
+        if (find_game_pid(&mv_ldr, &mv_auto) != g_pid) return 0;
         if (mv_ldr) saw_loader = 1;
 
         uint64_t as_magic = 0, as_run = 1, as_called = 0, got = 0;
@@ -1120,13 +797,8 @@ static int wait_for_game_and_mvfg(time_t attach_sec) {
 
         if (as_magic == MVFG_AS_MAGIC && as_called == 1 && as_run == 0) {
             if (loader_done_at == 0) loader_done_at = now_ms();
-            if (cash_is_pad_got_resolved(got) && (got < 0x800000000ULL || got >= 0x801000000ULL)) {
-                L("attach: ps5-mvfg pad hook settled at 0x%llx; pausing 3.5s to stagger behind sibling mods",
-                  (unsigned long long)got);
-                for (int w = 0; w < 35; w++) {
-                    if (poll_stop_request()) return 0;
-                    usleep(100000);
-                }
+            if (got != 0 && (got < 0x800000000ULL || got >= 0x801000000ULL)) {
+                L("attach: ps5-mvfg pad hook settled at 0x%llx", (unsigned long long)got);
                 return 1;
             }
             if (now_ms() - loader_done_at >= 3000ULL) {
@@ -1151,26 +823,12 @@ static int wait_for_game_and_mvfg(time_t attach_sec) {
 }
 
 static int install_pad_hook(const struct cash_cfg *cfg) {
-    if (!g_own_ready) return 0;
     const uint64_t got_addr  = CASH_GAME_BASE + CASH_PAD_GOT_RVA;
-    const uint64_t ctrl_addr = cash_ctrl_addr();
-    const uint64_t cave_rva  = g_own_rva + CASH_OWN_PAD_OFF;
-    const uint64_t cave_addr = CASH_GAME_BASE + cave_rva;
+    const uint64_t ctrl_addr = CASH_GAME_BASE + CASH_CTRL_RVA;
 
     uint64_t cur_got = 0;
-    uint64_t got_wait_t0 = now_ms();
-    for (;;) {
-        if (!rd(got_addr, &cur_got, 8) || !cash_is_pad_got_resolved(cur_got)) {
-            L("hook: scePadReadState GOT not resolved (0x%llx)", (unsigned long long)cur_got);
-            return 0;
-        }
-        if (!is_tmp_pad_cave(cur_got) || (now_ms() - got_wait_t0 >= 5000ULL))
-            break;
-        usleep(50000);
-    }
-    if (is_tmp_pad_cave(cur_got)) {
-        L("hook: GOT still in temporary .text cave 0x%llx; retrying cleanly",
-          (unsigned long long)cur_got);
+    if (!rd(got_addr, &cur_got, 8) || cur_got == 0) {
+        L("hook: scePadReadState GOT unreadable (0x%llx)", (unsigned long long)cur_got);
         return 0;
     }
 
@@ -1180,54 +838,44 @@ static int install_pad_hook(const struct cash_cfg *cfg) {
     uint64_t prev_orig_sysui = (ctrl.magic == CASH_MAGIC) ? ctrl.orig_sysui : 0ULL;
     uint32_t prev_sysui_got_rva = (ctrl.magic == CASH_MAGIC) ? ctrl.sysui_got_rva : 0u;
 
-    int need_got_write = 1;
-    uint64_t next_orig_pad = cur_got;
-    if (ctrl.magic == CASH_MAGIC && ctrl.cave_rva == (uint32_t)cave_rva) {
+    if (ctrl.magic == CASH_MAGIC &&
+        ctrl.cave_rva >= CASH_CA_LO &&
+        ctrl.cave_rva + PAD_HOOK_LEN <= CASH_CA_HI &&
+        cur_got == CASH_GAME_BASE + (uint64_t)ctrl.cave_rva) {
         unsigned char existing[512];
-        int got_points_to_cave = (cur_got == cave_addr);
-        int chained_behind_sibling = (!got_points_to_cave && cur_got < 0x800000000ULL &&
-                                      cash_is_pad_got_resolved(ctrl.orig_pad));
         if (PAD_HOOK_LEN <= sizeof existing &&
-            rd(cave_addr, existing, PAD_HOOK_LEN) &&
+            rd(CASH_GAME_BASE + (uint64_t)ctrl.cave_rva, existing, PAD_HOOK_LEN) &&
             cash_cave_matches(existing, PAD_HOOK_CAVE, PAD_HOOK_LEN,
                               PAD_HOOK_REL_OFF, PAD_HOOK_REL_ADDEND,
-                              cave_addr, ctrl_addr)) {
-            if (got_points_to_cave) {
-                L("hook: reattached existing own-block cave at 0x%llx (orig_pad=0x%llx)",
-                  (unsigned long long)cave_addr, (unsigned long long)ctrl.orig_pad);
-            } else if (chained_behind_sibling) {
-                /* Another mod is already chained ahead of us; keep orig_pad & GOT untouched to prevent cycles. */
-                L("hook: reattached own-block cave at 0x%llx (chained behind 0x%llx, orig_pad=0x%llx)",
-                  (unsigned long long)cave_addr, (unsigned long long)cur_got,
-                  (unsigned long long)ctrl.orig_pad);
-            } else {
-                if (!wr(ctrl_addr + offsetof(struct cash_ctrl, orig_pad), &cur_got, 8) ||
-                    !wr_prot(got_addr, &cave_addr, 8)) {
-                    L("hook: failed re-chaining raw .sprx GOT 0x%llx -> 0x%llx",
-                      (unsigned long long)cur_got, (unsigned long long)cave_addr);
-                    return 0;
-                }
-                L("hook: reattached own-block cave at 0x%llx and re-chained raw .sprx GOT (orig=0x%llx)",
-                  (unsigned long long)cave_addr, (unsigned long long)cur_got);
-            }
+                              CASH_GAME_BASE + (uint64_t)ctrl.cave_rva, ctrl_addr)) {
+            L("hook: reattached existing cave at 0x%llx (orig_pad=0x%llx)",
+              (unsigned long long)(CASH_GAME_BASE + (uint64_t)ctrl.cave_rva),
+              (unsigned long long)ctrl.orig_pad);
             set_ctrl_active(0, BTN_MASK_DEFAULT, (uint8_t)cfg->lock_lstick);
             return 1;
         }
-        if (got_points_to_cave && cash_is_pad_got_resolved(ctrl.orig_pad)) {
-            L("hook: updating stale own-block cave by restoring orig_pad 0x%llx first",
-              (unsigned long long)ctrl.orig_pad);
+        if (ctrl.orig_pad != 0) {
+            L("hook: updating stale cave by restoring orig_pad 0x%llx first", (unsigned long long)ctrl.orig_pad);
             if (!wr_prot(got_addr, &ctrl.orig_pad, 8)) return 0;
             cur_got = ctrl.orig_pad;
-            next_orig_pad = cur_got;
             usleep(50000);
-        } else if (chained_behind_sibling) {
-            need_got_write = 0;
-            next_orig_pad = ctrl.orig_pad;
-            L("hook: updating stale own-block cave in-place (chained behind 0x%llx, orig_pad=0x%llx)",
-              (unsigned long long)cur_got, (unsigned long long)ctrl.orig_pad);
         }
     }
 
+    unsigned char area[CASH_CA_SPAN];
+    if (!rd(CASH_GAME_BASE + CASH_CA_LO, area, sizeof area)) {
+        L("hook: code padding unreadable");
+        return 0;
+    }
+
+    uint64_t cave_rva = cash_find_free_cave(area, PAD_HOOK_LEN, CASH_CA_PREF_RVA, 16);
+    if (!cave_rva) cave_rva = cash_find_free_cave(area, PAD_HOOK_LEN, 0, 8);
+    if (!cave_rva) {
+        L("hook: no free .text padding for %u bytes", (unsigned)PAD_HOOK_LEN);
+        return 0;
+    }
+
+    const uint64_t cave_addr = CASH_GAME_BASE + cave_rva;
     unsigned char patched[512], verify[512];
     if (!cash_patch_cave(patched, PAD_HOOK_CAVE, PAD_HOOK_LEN,
                          PAD_HOOK_REL_OFF, PAD_HOOK_REL_ADDEND,
@@ -1236,17 +884,17 @@ static int install_pad_hook(const struct cash_cfg *cfg) {
         return 0;
     }
 
-    if (!wr(cave_addr, patched, PAD_HOOK_LEN) ||
+    if (!wr_prot(cave_addr, patched, PAD_HOOK_LEN) ||
         !rd(cave_addr, verify, PAD_HOOK_LEN) ||
         memcmp(patched, verify, PAD_HOOK_LEN) != 0) {
-        L("hook: own-block cave write/verify failed at 0x%llx", (unsigned long long)cave_addr);
+        L("hook: cave write/verify failed at 0x%llx", (unsigned long long)cave_addr);
         return 0;
     }
 
     memset(&ctrl, 0, sizeof ctrl);
     ctrl.magic          = CASH_MAGIC;
     ctrl.active         = 0u;
-    ctrl.orig_pad       = next_orig_pad;
+    ctrl.orig_pad       = cur_got;
     ctrl.cave_rva       = (uint32_t)cave_rva;
     ctrl.mask_buttons   = BTN_MASK_DEFAULT;
     ctrl.mask_lstick    = cfg->lock_lstick ? 1u : 0u;
@@ -1260,15 +908,14 @@ static int install_pad_hook(const struct cash_cfg *cfg) {
         return 0;
     }
 
-    if (need_got_write && !wr_prot(got_addr, &cave_addr, 8)) {
+    if (!wr_prot(got_addr, &cave_addr, 8)) {
         L("hook: failed patching scePadReadState GOT");
         return 0;
     }
 
-    L("hook: installed in own-block at 0x%llx (%u bytes), ctrl=0x%llx, orig_pad=0x%llx%s",
+    L("hook: installed at 0x%llx (%u bytes), ctrl=0x%llx, orig_pad=0x%llx",
       (unsigned long long)cave_addr, (unsigned)PAD_HOOK_LEN,
-      (unsigned long long)ctrl_addr, (unsigned long long)next_orig_pad,
-      need_got_write ? "" : " (kept sibling GOT chain)");
+      (unsigned long long)ctrl_addr, (unsigned long long)cur_got);
     return 1;
 }
 
@@ -1281,17 +928,15 @@ static int sysui_cave_matches_cb(uint64_t cave_addr, void *ctx) {
                              cave_addr, *(const uint64_t *)ctx);
 }
 
-static int install_sysui_hook(int quiet) {
-    if (!g_own_ready) return 0;
+static int install_sysui_hook(void) {
     static const char *const sys_libs[] = { "libSceSystemService.sprx" };
     uint64_t orig = sym_in_game(sys_libs, 1, "sceSystemServiceGetStatus");
     if (!orig) {
-        if (!quiet) L("sysui: sceSystemServiceGetStatus not resolved yet (will retry)");
+        L("sysui: sceSystemServiceGetStatus not resolved");
         return 0;
     }
 
-    uint64_t ctrl_addr = cash_ctrl_addr();
-    const uint64_t cave_addr = cash_own_base() + CASH_OWN_SYSUI_OFF;
+    uint64_t ctrl_addr = CASH_GAME_BASE + CASH_CTRL_RVA;
     struct cash_ctrl ctrl;
     memset(&ctrl, 0, sizeof ctrl);
     if (!rd(ctrl_addr, &ctrl, sizeof ctrl) || ctrl.magic != CASH_MAGIC)
@@ -1299,21 +944,20 @@ static int install_sysui_hook(int quiet) {
 
     static uint64_t got_buf[CASH_GOT_SCAN_LEN / 8u];
     if (!rd(CASH_GAME_BASE + CASH_GOT_SCAN_RVA, got_buf, sizeof got_buf)) {
-        if (!quiet) L("sysui: GOT scan unreadable");
+        L("sysui: GOT scan unreadable");
         return 0;
     }
 
     uint64_t slot_rva = 0, existing_cave = 0;
-    enum cash_sysui_got_action act = cash_sysui_find_got_ex(
+    enum cash_sysui_got_action act = cash_sysui_find_got(
         got_buf, sizeof got_buf / sizeof got_buf[0],
         CASH_GAME_BASE, CASH_GOT_SCAN_RVA, CASH_PAD_GOT_RVA,
-        cave_addr,
         orig, ctrl.orig_sysui, ctrl.sysui_got_rva,
         SYSUI_HOOK_LEN, sysui_cave_matches_cb, &ctrl_addr,
         &slot_rva, &existing_cave);
 
     if (act == CASH_SYSUI_NOT_FOUND) {
-        if (!quiet) L("sysui: GOT slot not found for 0x%llx", (unsigned long long)orig);
+        L("sysui: GOT slot not found for 0x%llx", (unsigned long long)orig);
         return 0;
     }
 
@@ -1334,6 +978,18 @@ static int install_sysui_hook(int quiet) {
         usleep(50000);
     }
 
+    unsigned char area[CASH_CA_SPAN];
+    if (!rd(CASH_GAME_BASE + CASH_CA_LO, area, sizeof area)) {
+        L("sysui: code padding unreadable");
+        return 0;
+    }
+    uint64_t cave_rva = cash_find_free_cave(area, SYSUI_HOOK_LEN, 0, 16);
+    if (!cave_rva) {
+        L("sysui: no free .text padding for %u bytes", (unsigned)SYSUI_HOOK_LEN);
+        return 0;
+    }
+
+    const uint64_t cave_addr = CASH_GAME_BASE + cave_rva;
     unsigned char patched[512], verify[512];
     if (!cash_patch_cave(patched, SYSUI_HOOK_CAVE, SYSUI_HOOK_LEN,
                          SYSUI_HOOK_REL_OFF, SYSUI_HOOK_REL_ADDEND,
@@ -1341,10 +997,10 @@ static int install_sysui_hook(int quiet) {
         L("sysui: cave relocation out of range");
         return 0;
     }
-    if (!wr(cave_addr, patched, SYSUI_HOOK_LEN) ||
+    if (!wr_prot(cave_addr, patched, SYSUI_HOOK_LEN) ||
         !rd(cave_addr, verify, SYSUI_HOOK_LEN) ||
         memcmp(patched, verify, SYSUI_HOOK_LEN) != 0) {
-        L("sysui: own-block cave write/verify failed at 0x%llx", (unsigned long long)cave_addr);
+        L("sysui: cave write/verify failed at 0x%llx", (unsigned long long)cave_addr);
         return 0;
     }
 
@@ -1356,7 +1012,7 @@ static int install_sysui_hook(int quiet) {
         return 0;
     }
 
-    L("sysui: installed in own-block at 0x%llx (%u bytes), got=0x%llx, orig=0x%llx",
+    L("sysui: installed at 0x%llx (%u bytes), got=0x%llx, orig=0x%llx",
       (unsigned long long)cave_addr, (unsigned)SYSUI_HOOK_LEN,
       (unsigned long long)got_addr, (unsigned long long)orig);
     return 1;
@@ -1653,26 +1309,23 @@ int main(void) {
     for (;;) {
         if (poll_stop_request()) break;
 
-        g_own_ready = 0;
-        g_own_rva = 0;
-        g_pid = find_game_pid(&g_mvfg_loader, &g_mvfg_auto, &g_fgng);
+        g_pid = find_game_pid(&g_mvfg_loader, &g_mvfg_auto);
         if (g_pid <= 0) {
-            update_status(-1, 0, SCREEN_NONE, g_mvfg_loader, g_mvfg_auto, g_fgng, 0, 0, 0, 0, "none");
+            update_status(-1, 0, SCREEN_NONE, g_mvfg_loader, g_mvfg_auto, 0, 0, 0, "none");
             usleep(1000000);
             continue;
         }
 
-        time_t attach_sec = time(NULL);
-        update_status((int)g_pid, 0, SCREEN_NONE, g_mvfg_loader, g_mvfg_auto, g_fgng, 0, 0, 0, 0, "waiting");
-        L("game: attached to eboot.bin pid=%d (mvfg_ldr=%d mvfg_auto=%d fgng=%d)",
-          (int)g_pid, g_mvfg_loader, g_mvfg_auto, g_fgng);
+        update_status((int)g_pid, 0, SCREEN_NONE, g_mvfg_loader, g_mvfg_auto, 0, 0, 0, "none");
+        L("game: attached to eboot.bin pid=%d (mvfg_ldr=%d mvfg_auto=%d)",
+          (int)g_pid, g_mvfg_loader, g_mvfg_auto);
 
-        if (!wait_for_game_and_mvfg(attach_sec)) {
+        if (!wait_for_game_and_mvfg()) {
             g_pid = -1;
             usleep(500000);
             continue;
         }
-        if (!ensure_own_block() || !install_pad_hook(&cfg)) {
+        if (!install_pad_hook(&cfg)) {
             g_pid = -1;
             usleep(2000000);
             continue;
@@ -1680,21 +1333,16 @@ int main(void) {
 
         struct ime_ctx ime;
         memset(&ime, 0, sizeof ime);
-        int sysui_ok = install_sysui_hook(0);
-        uint64_t sysui_next_retry_ms = sysui_ok ? 0ULL : (now_ms() + 2000ULL);
+        (void)install_sysui_hook();
 
         struct class_addrs ca;
         memset(&ca, 0, sizeof ca);
         for (int tries = 0; !poll_stop_request(); tries++) {
-            int l = 0, a = 0, fg = 0;
-            if (find_game_pid(&l, &a, &fg) != g_pid) break;
+            int l = 0, a = 0;
+            if (find_game_pid(&l, &a) != g_pid) break;
             struct cash_ctrl st_c;
-            if (rd(cash_ctrl_addr(), &st_c, sizeof st_c) && st_c.magic == CASH_MAGIC)
-                update_status((int)g_pid, 0, SCREEN_NONE, l, a, fg, ime.ready, g_own_rva,
-                              st_c.total_calls, st_c.total_pulses, "resolving");
-            else
-                update_status((int)g_pid, 0, SCREEN_NONE, l, a, fg, ime.ready, g_own_rva,
-                              0, 0, "ctrl_lost");
+            if (rd(CASH_GAME_BASE + CASH_CTRL_RVA, &st_c, sizeof st_c) && st_c.magic == CASH_MAGIC)
+                update_status((int)g_pid, 0, SCREEN_NONE, l, a, ime.ready, st_c.total_calls, st_c.total_pulses, "resolving");
             if (resolve_classes(&ca, tries == 0)) break;
             usleep(500000);
         }
@@ -1707,7 +1355,7 @@ int main(void) {
         prompts_init(&pm);
         struct cash_ctrl init_c;
         if (cfg.enable_keypad &&
-            rd(cash_ctrl_addr(), &init_c, sizeof init_c) &&
+            rd(CASH_GAME_BASE + CASH_CTRL_RVA, &init_c, sizeof init_c) &&
             init_c.magic == CASH_MAGIC && init_c.total_calls > 0) {
             (void)ime_setup(&ime, 1);
         }
@@ -1757,34 +1405,28 @@ int main(void) {
             int keypad_on = ime.ready && cfg.enable_keypad;
 
             if (!is_active) {
-                int mv_l = 0, mv_a = 0, fg = 0;
-                if (find_game_pid(&mv_l, &mv_a, &fg) != g_pid) {
+                int mv_l = 0, mv_a = 0;
+                if (find_game_pid(&mv_l, &mv_a) != g_pid) {
                     L("game: process ended");
                     g_pid = -1;
                     break;
                 }
-                g_fgng = fg;
                 if (load_or_create_cfg(&cfg, &cfg_mtime, 0)) {
                     keypad_on = ime.ready && cfg.enable_keypad;
                     prompts_apply_static(&pm, &cfg, keypad_on);
                 }
 
-                uint64_t now = now_ms();
-                if (!sysui_ok && now >= sysui_next_retry_ms) {
-                    sysui_ok = install_sysui_hook(1);
-                    if (!sysui_ok) sysui_next_retry_ms = now + 2000ULL;
-                }
-
                 struct cash_ctrl st_c;
-                int have_ctrl = rd(cash_ctrl_addr(), &st_c, sizeof st_c) && st_c.magic == CASH_MAGIC;
+                int have_ctrl = rd(CASH_GAME_BASE + CASH_CTRL_RVA, &st_c, sizeof st_c) && st_c.magic == CASH_MAGIC;
 
                 if (!ime.ready && cfg.enable_keypad && have_ctrl && st_c.total_calls > 0) {
+                    uint64_t now = now_ms();
                     if (now >= ime_next_retry_ms) {
                         if (ime_setup(&ime, !ime_fail_logged)) {
                             keypad_on = 1;
                             prompts_apply_static(&pm, &cfg, keypad_on);
-                            update_status((int)g_pid, 0, SCREEN_NONE, mv_l, mv_a, fg, ime.ready,
-                                          g_own_rva, st_c.total_calls, st_c.total_pulses, "none");
+                            update_status((int)g_pid, 0, SCREEN_NONE, mv_l, mv_a, ime.ready,
+                                          st_c.total_calls, st_c.total_pulses, "none");
                         } else {
                             ime_fail_logged = 1;
                             ime_next_retry_ms = now + 2000ULL;
@@ -1794,12 +1436,6 @@ int main(void) {
 
                 if (++health_ticks >= 8) {
                     health_ticks = 0;
-                    uint64_t cur_got = 0;
-                    if (rd(CASH_GAME_BASE + CASH_PAD_GOT_RVA, &cur_got, 8) &&
-                        cur_got >= 0x800000000ULL) {
-                        L("hook: GOT reset to raw .sprx 0x%llx; re-chaining", (unsigned long long)cur_got);
-                        (void)install_pad_hook(&cfg);
-                    }
                     uint64_t cur_heap = 0;
                     int heap_ok = rd(CASH_GAME_BASE + VM_HEAP_PTR_RVA, &cur_heap, 8) && cur_heap == ca.vm_heap;
                     int cls_ok  = check_class_hash(ca.atm_ctrl, HASH1_ATM_CTRL, HASH2_ATM_CTRL) &&
@@ -1810,10 +1446,8 @@ int main(void) {
                         if (resolve_classes(&fresh, 0)) {
                             ca = fresh;
                         } else {
-                            update_status((int)g_pid, 0, SCREEN_NONE, mv_l, mv_a, fg, ime.ready,
-                                          g_own_rva, have_ctrl ? st_c.total_calls : 0,
-                                          have_ctrl ? st_c.total_pulses : 0,
-                                          have_ctrl ? "re-resolving" : "ctrl_lost");
+                            if (have_ctrl)
+                                update_status((int)g_pid, 0, SCREEN_NONE, mv_l, mv_a, ime.ready, st_c.total_calls, st_c.total_pulses, "re-resolving");
                             usleep(400000);
                             continue;
                         }
@@ -1839,10 +1473,8 @@ int main(void) {
                     prompts_set_adjust(&pm, found.kind, &cfg, keypad_on);
                     set_ctrl_pulse_reads(1u);
                     set_ctrl_active(1, active_mask_for_screen(found.kind, keypad_on), (uint8_t)cfg.lock_lstick);
-                    update_status((int)g_pid, 1, (int)found.kind, mv_l, mv_a, fg, ime.ready,
-                                  g_own_rva, have_ctrl ? st_c.total_calls : 0,
-                                  have_ctrl ? st_c.total_pulses : 0,
-                                  have_ctrl ? "none" : "ctrl_lost");
+                    if (have_ctrl)
+                        update_status((int)g_pid, 1, (int)found.kind, mv_l, mv_a, ime.ready, st_c.total_calls, st_c.total_pulses, "none");
                     L("screen: %s opened (amt=%d, range=%d..%d, base=%d)",
                       found.kind == SCREEN_BUCKME ? "BuckMe"
                       : found.kind == SCREEN_STASH ? (found.atm_mode == 1 ? "Jason's Stash Withdraw" : "Jason's Stash Deposit")
@@ -1851,10 +1483,8 @@ int main(void) {
                 } else {
                     prompts_set_stash(&pm, stash_present, &cfg, keypad_on);
                     prompts_set_adjust(&pm, prearm, &cfg, keypad_on);
-                    update_status((int)g_pid, 0, SCREEN_NONE, mv_l, mv_a, fg, ime.ready,
-                                  g_own_rva, have_ctrl ? st_c.total_calls : 0,
-                                  have_ctrl ? st_c.total_pulses : 0,
-                                  have_ctrl ? (rej[0] ? rej : "none") : "ctrl_lost");
+                    if (have_ctrl)
+                        update_status((int)g_pid, 0, SCREEN_NONE, mv_l, mv_a, ime.ready, st_c.total_calls, st_c.total_pulses, rej[0] ? rej : "none");
                     usleep(120000);
                 }
                 continue;
@@ -1892,13 +1522,13 @@ int main(void) {
             miss_count = 0;
 
             struct cash_ctrl ctrl;
-            if (!rd(cash_ctrl_addr(), &ctrl, sizeof ctrl) || ctrl.magic != CASH_MAGIC) {
+            if (!rd(CASH_GAME_BASE + CASH_CTRL_RVA, &ctrl, sizeof ctrl) || ctrl.magic != CASH_MAGIC) {
                 is_active = 0;
                 miss_count = 0;
                 continue;
             }
-            update_status((int)g_pid, 1, (int)live.kind, g_mvfg_loader, g_mvfg_auto, g_fgng,
-                          ime.ready, g_own_rva, ctrl.total_calls, ctrl.total_pulses, "none");
+            update_status((int)g_pid, 1, (int)live.kind, g_mvfg_loader, g_mvfg_auto,
+                          ime.ready, ctrl.total_calls, ctrl.total_pulses, "none");
 
             uint64_t t = now_ms();
             int pulse_busy = (ctrl.pulse_req != ctrl.pulse_ack) || (ctrl.pulse_left > 0);

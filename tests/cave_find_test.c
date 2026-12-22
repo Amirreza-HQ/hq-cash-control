@@ -108,33 +108,6 @@ int main(void) {
                                mock_cave_matches, &mctx, &out_rva, &out_cave) == CASH_SYSUI_INSTALL);
     assert(out_rva == sysui_slot_rva);
 
-    /* Case 6: Own-block sysui cave reattaches cleanly via cash_sysui_find_got_ex */
-    const uint64_t own_sysui = CASH_GAME_BASE + 0xEA00000ULL + CASH_OWN_SYSUI_OFF;
-    got[idx_sysui] = own_sysui;
-    mctx.expected_cave = own_sysui;
-    out_rva = out_cave = 0;
-    assert(cash_sysui_find_got_ex(got, got_cnt, CASH_GAME_BASE, CASH_GOT_SCAN_RVA, CASH_PAD_GOT_RVA,
-                                  own_sysui, orig_sysui, orig_sysui, 0, 51,
-                                  mock_cave_matches, &mctx, &out_rva, &out_cave) == CASH_SYSUI_REATTACH);
-    assert(out_rva == sysui_slot_rva && out_cave == own_sysui);
-
-    /* Case 7: Stale own-block sysui cave restores only when saved_got_rva matches */
-    mctx.expected_cave = 0;
-    out_rva = out_cave = 0;
-    assert(cash_sysui_find_got_ex(got, got_cnt, CASH_GAME_BASE, CASH_GOT_SCAN_RVA, CASH_PAD_GOT_RVA,
-                                  own_sysui, orig_sysui, orig_sysui, (uint32_t)sysui_slot_rva, 51,
-                                  mock_cave_matches, &mctx, &out_rva, &out_cave) == CASH_SYSUI_RESTORE);
-    assert(out_rva == sysui_slot_rva && out_cave == own_sysui);
-
-    /* cash_is_pad_got_resolved checks */
-    assert(cash_is_pad_got_resolved(0ULL) == 0);
-    assert(cash_is_pad_got_resolved(0x9367396ULL) == 0);        /* unresolved PLT lazy stub */
-    assert(cash_is_pad_got_resolved(0x8009faa60ULL) == 1);      /* libScePad.sprx */
-    assert(cash_is_pad_got_resolved(0x20c0e0000ULL) == 1);      /* fgng core */
-    assert(cash_is_pad_got_resolved(0x936a9e0ULL) == 1);        /* legacy .text cave */
-    assert(cash_is_pad_got_resolved(0xed00000ULL) == 1);        /* HQ Quick Nav own block */
-    assert(cash_is_pad_got_resolved(0xee00100ULL) == 1);        /* HQ Cash Control own block */
-
     printf("cave_find ok\n");
     return 0;
 }

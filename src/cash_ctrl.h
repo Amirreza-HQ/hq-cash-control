@@ -4,44 +4,21 @@
 #include <stdint.h>
 
 #define CASH_GAME_BASE    0x400000ULL
-#define CASH_CTRL_RVA     0xE7C5C00ULL   /* Legacy v1.1.2 .bss slot (kept for unit test/migration reference) */
+#define CASH_CTRL_RVA     0xE7C5C00ULL   /* 128B in verified-zero gap between fm_bridge (0xE7C5800) & mvfg reg_shared (0xE7C6000) */
 #define CASH_PROMPT_BM_CAP          160u
 #define CASH_PROMPT_ADJ_CAP         256u
 #define CASH_PROMPT_ATM_CAP         272u
 #define CASH_PROMPT_STASH_CAP       176u
 #define CASH_PROMPT_CAP             CASH_PROMPT_ATM_CAP
-#define CASH_PROMPT_BM_K_RVA        0xE7C5880ULL  /* Legacy 0x880..0x920 */
-#define CASH_PROMPT_BM_M_RVA        0xE7C5920ULL  /* Legacy 0x920..0x9C0 */
-#define CASH_PROMPT_BM_DM_RVA       0xE7C59C0ULL  /* Legacy 0x9C0..0xA60 */
-#define CASH_PROMPT_BM_ALL_RVA      0xE7C5A60ULL  /* Legacy 0xA60..0xB00 */
-#define CASH_PROMPT_ADJ_RVA         0xE7C5B00ULL  /* Legacy 0xB00..0xC00 */
-#define CASH_PROMPT_ATM_W_RVA       0xE7C5C80ULL  /* Legacy 0xC80..0xD90 */
-#define CASH_PROMPT_ATM_D_RVA       0xE7C5D90ULL  /* Legacy 0xD90..0xEA0 */
-#define CASH_PROMPT_STASH_MIN_W_RVA 0xE7C5EA0ULL  /* Legacy 0xEA0..0xF50 */
-#define CASH_PROMPT_STASH_MIN_G_RVA 0xE7C5F50ULL  /* Legacy 0xF50..0x1000 */
-
-/* Dedicated 64 KiB RWX own-block layout (zero permanent bytes in eboot .text or .bss). */
-#define CASH_OWN_SZ                 0x10000ULL
-#define CASH_OWN_CTRL_OFF           0x0000ULL  /* 128B struct cash_ctrl */
-#define CASH_OWN_PAD_OFF            0x0100ULL  /* pad_hook.S (300B) */
-#define CASH_OWN_SYSUI_OFF          0x0400ULL  /* sysui_hook.S (51B) */
-#define CASH_OWN_EXEC_OFF           0x0500ULL  /* 6B exec-verify stub, zeroed after test */
-#define CASH_OWN_PROMPT_BM_K_OFF        0x0800ULL  /* +0x0800..+0x08A0 (160B) */
-#define CASH_OWN_PROMPT_BM_M_OFF        0x08A0ULL  /* +0x08A0..+0x0940 (160B) */
-#define CASH_OWN_PROMPT_BM_DM_OFF       0x0940ULL  /* +0x0940..+0x09E0 (160B) */
-#define CASH_OWN_PROMPT_BM_ALL_OFF      0x09E0ULL  /* +0x09E0..+0x0A80 (160B) */
-#define CASH_OWN_PROMPT_ADJ_OFF         0x0A80ULL  /* +0x0A80..+0x0B80 (256B) */
-#define CASH_OWN_PROMPT_ATM_W_OFF       0x0B80ULL  /* +0x0B80..+0x0C90 (272B) */
-#define CASH_OWN_PROMPT_ATM_D_OFF       0x0C90ULL  /* +0x0C90..+0x0DA0 (272B) */
-#define CASH_OWN_PROMPT_STASH_MIN_W_OFF 0x0DA0ULL  /* +0x0DA0..+0x0E50 (176B) */
-#define CASH_OWN_PROMPT_STASH_MIN_G_OFF 0x0E50ULL  /* +0x0E50..+0x0F00 (176B) */
-#define CASH_OWN_PROMPT_END_OFF         0x2000ULL
-
-/* Temporary .bss scratch ranges for one-shot own_loader (clear of fgng 0xE7C5C00/0xE7C7000/0xE7C7800). */
-#define CASH_TMP_BSS_LO             0xE7C5000ULL
-#define CASH_TMP_BSS_HI             0xE7C5800ULL
-#define CASH_TMP_BSS_WIDE_LO        0xE7C7E00ULL
-#define CASH_TMP_BSS_WIDE_HI        0xE7C8800ULL
+#define CASH_PROMPT_BM_K_RVA        0xE7C5880ULL  /* 0x880..0x920 */
+#define CASH_PROMPT_BM_M_RVA        0xE7C5920ULL  /* 0x920..0x9C0 */
+#define CASH_PROMPT_BM_DM_RVA       0xE7C59C0ULL  /* 0x9C0..0xA60 */
+#define CASH_PROMPT_BM_ALL_RVA      0xE7C5A60ULL  /* 0xA60..0xB00 */
+#define CASH_PROMPT_ADJ_RVA         0xE7C5B00ULL  /* 0xB00..0xC00 */
+#define CASH_PROMPT_ATM_W_RVA       0xE7C5C80ULL  /* 0xC80..0xD90 */
+#define CASH_PROMPT_ATM_D_RVA       0xE7C5D90ULL  /* 0xD90..0xEA0 */
+#define CASH_PROMPT_STASH_MIN_W_RVA 0xE7C5EA0ULL  /* 0xEA0..0xF50 */
+#define CASH_PROMPT_STASH_MIN_G_RVA 0xE7C5F50ULL  /* 0xF50..0x1000 */
 #define CASH_PAD_GOT_RVA  0xA3EA780ULL
 #define CASH_GOT_SCAN_RVA 0xA3E9000ULL
 #define CASH_GOT_SCAN_LEN 0x3000u
@@ -129,26 +106,3 @@ _Static_assert(offsetof(struct cash_ctrl, rpc_ret) == 0x68, "offset rpc_ret");
 _Static_assert(offsetof(struct cash_ctrl, rpc_state) == 0x70, "offset rpc_state");
 _Static_assert(offsetof(struct cash_ctrl, clear_sysui) == 0x74, "offset clear_sysui");
 _Static_assert(offsetof(struct cash_ctrl, orig_sysui) == 0x78, "offset orig_sysui");
-
-/* One-shot mmap / exec-test request block used temporarily by own_loader.S. */
-struct cash_own_req {
-    uint64_t orig_pad;    /* +0x00 */
-    uint64_t fn_call;     /* +0x08 */
-    uint64_t map_addr;    /* +0x10 */
-    uint64_t map_res;     /* +0x18 */
-    uint32_t req;         /* +0x20: 1=asked, 3=running, 2=done */
-    uint32_t prot;        /* +0x24 */
-    uint32_t map_sz;      /* +0x28 */
-    uint32_t map_flags;   /* +0x2C */
-    uint64_t reserved[2]; /* +0x30..+0x40 */
-};
-
-_Static_assert(sizeof(struct cash_own_req) == 64, "struct cash_own_req must be 64 bytes");
-_Static_assert(offsetof(struct cash_own_req, orig_pad) == 0x00, "own_req orig_pad");
-_Static_assert(offsetof(struct cash_own_req, fn_call) == 0x08, "own_req fn_call");
-_Static_assert(offsetof(struct cash_own_req, map_addr) == 0x10, "own_req map_addr");
-_Static_assert(offsetof(struct cash_own_req, map_res) == 0x18, "own_req map_res");
-_Static_assert(offsetof(struct cash_own_req, req) == 0x20, "own_req req");
-_Static_assert(offsetof(struct cash_own_req, prot) == 0x24, "own_req prot");
-_Static_assert(offsetof(struct cash_own_req, map_sz) == 0x28, "own_req map_sz");
-_Static_assert(offsetof(struct cash_own_req, map_flags) == 0x2C, "own_req map_flags");
